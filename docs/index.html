@@ -249,6 +249,11 @@
         <a class="btn btn-primary" href="https://github.com/Dmytroportianka/local-ai-toolkit">View on GitHub</a>
         <a class="btn btn-secondary" href="https://github.com/Dmytroportianka/local-ai-toolkit/blob/main/SETUP.md">Read SETUP.md</a>
       </div>
+      <p style="margin-top: 16px;">
+        <a href="https://github.com/Dmytroportianka/local-ai-toolkit/actions/workflows/ci.yml">
+          <img src="https://github.com/Dmytroportianka/local-ai-toolkit/actions/workflows/ci.yml/badge.svg" alt="CI" style="vertical-align: middle;" />
+        </a>
+      </p>
     </header>
 
     <section>
@@ -334,7 +339,7 @@
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">aicmd</span><span class="cmd-model">Text LLM</span></div>
-          <p>Natural language to shell command with <code>[r]un / [c]opy / [e]dit / [?]explain / [a]refine</code>.</p>
+          <p>Natural language to shell command (never auto-executes; requires typing <code>RUN</code> for risky commands) with <code>[r]un / [c]opy / [e]dit / [?]explain / [a]refine</code>.</p>
           <div class="cmd-ex">aicmd find pdfs modified this week</div>
         </div>
         <div class="cmd-card">
@@ -349,7 +354,7 @@
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM</span></div>
-          <p>Reads <code>man</code>, package metadata, and script headers (<code>--exec-help</code> opt-in) into Markdown tool cards.</p>
+          <p>Reads <code>man</code>, package metadata, and script headers (<code>--exec-help</code> opt-in for named tools only) into Markdown tool cards.</p>
           <div class="cmd-ex">ailearn --from-history 12</div>
         </div>
         <div class="cmd-card">
