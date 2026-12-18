@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Quick terminal AI Q&A backed by the local llama.cpp router service."""
 
+from datetime import date
 import json
 import os
 import re
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -20,15 +22,16 @@ SYSTEM_PROMPT = (
 
 def usage(file=sys.stdout) -> None:
     print(
-        "Usage: ai [-t|--think] [-k|--kb] [--no-kb] [--tag TAG] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
+        "Usage: ai [-t|--think] [-k|--kb] [--no-kb] [--tag [TAG|auto]] [-a|--auto-tag] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
         "\n"
         "Ask a quick question using the local llama.cpp server\n"
         "(auto-starts `llama service start` if not running).\n"
-        "Automatically uses relevant notes from ~/.config/ai-knowledge/.\n"
+        "Automatically uses relevant notes from ~/.config/ai-knowledge/ and your notes folder.\n"
         "\n"
         "Options:\n"
         "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
-        "      --tag TAG       Answer using cached files tagged with TAG (from aitag)\n"
+        "      --tag [TAG]     Answer using cached files tagged with TAG (omit TAG or use 'auto' to detect via Laya)\n"
+        "  -a, --auto-tag      Automatically detect relevant tag(s) for the question via Laya\n"
         "      --group GROUP   Answer using cached files in GROUP (from aitag)\n"
         "  -d, --dir DIR       Restrict --tag/--group lookup to files under DIR\n"
         "  -t, --think         Enable reasoning/thinking output\n"
@@ -39,16 +42,61 @@ def usage(file=sys.stdout) -> None:
     )
 
 
+def get_known_and_indexed_tags(scope_dir: str | None = None) -> tuple[set[str], set[str]]:
+    tax_groups, tax_tags, _, _ = local_ai_kb.load_tag_taxonomy()
+    indexed_tags: set[str] = set()
+    if os.path.isfile(local_ai_kb.CACHE_DB):
+        try:
+            conn = local_ai_kb.open_index_db(readonly=True)
+            try:
+                has_tables = (
+                    conn.execute(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('files', 'file_tags')"
+                    ).fetchone()[0]
+                    == 2
+                )
+                if has_tables:
+                    abs_scope = os.path.abspath(os.path.expanduser(scope_dir)) if scope_dir else None
+                    rows = conn.execute(
+                        """
+                        SELECT ft.path, ft.tags_json
+                        FROM file_tags ft
+                        JOIN files f ON ft.path = f.path
+                        """
+                    ).fetchall()
+                    for path, tags_json in rows:
+                        if not os.path.isfile(path):
+                            continue
+                        if abs_scope:
+                            norm_p = os.path.abspath(path)
+                            if norm_p != abs_scope and not norm_p.startswith(abs_scope.rstrip(os.sep) + os.sep):
+                                continue
+                        try:
+                            for t in json.loads(tags_json):
+                                if isinstance(t, dict) and t.get("tag"):
+                                    indexed_tags.add(str(t["tag"]).strip().lower())
+                        except ValueError:
+                            pass
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    known_tags = {k.lower() for k in tax_tags} | {k.lower() for k in tax_groups} | indexed_tags
+    return known_tags, indexed_tags
+
+
 def parse_args(argv: list[str]) -> dict:
     opts = {
         "think": False,
         "force_kb": False,
         "use_kb": True,
         "tags": [],
+        "auto_tag": False,
         "group": None,
         "dir": None,
         "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
     }
+    known_tags: set[str] | None = None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -69,14 +117,38 @@ def parse_args(argv: list[str]) -> dict:
         elif arg == "--no-kb":
             opts["use_kb"] = False
             i += 1
+        elif arg in ("-a", "--auto-tag"):
+            opts["auto_tag"] = True
+            i += 1
         elif arg == "--tag":
             if i + 1 >= len(argv):
-                print("Error: --tag requires a value", file=sys.stderr)
-                sys.exit(2)
-            opts["tags"].extend(t.strip().lower() for t in argv[i + 1].split(",") if t.strip())
-            i += 2
+                opts["auto_tag"] = True
+                i += 1
+            elif argv[i + 1].lower() == "auto":
+                opts["auto_tag"] = True
+                i += 2
+            elif argv[i + 1].startswith("-"):
+                opts["auto_tag"] = True
+                i += 1
+            else:
+                if known_tags is None:
+                    known_tags, _ = get_known_and_indexed_tags()
+                cand = argv[i + 1]
+                parts = [p.strip().lower() for p in cand.split(",") if p.strip()]
+                has_more = (i + 2 < len(argv)) or (not sys.stdin.isatty())
+                is_csv_tags = "," in cand and all(re.match(r"^[a-z0-9._-]+$", p) for p in parts)
+                if parts and has_more and (is_csv_tags or all(p in known_tags for p in parts)):
+                    opts["tags"].extend(parts)
+                    i += 2
+                else:
+                    opts["auto_tag"] = True
+                    i += 1
         elif arg.startswith("--tag="):
-            opts["tags"].extend(t.strip().lower() for t in arg.split("=", 1)[1].split(",") if t.strip())
+            val = arg.split("=", 1)[1].strip().lower()
+            if not val or val == "auto":
+                opts["auto_tag"] = True
+            else:
+                opts["tags"].extend(t.strip() for t in val.split(",") if t.strip())
             i += 1
         elif arg == "--group":
             if i + 1 >= len(argv):
@@ -203,7 +275,8 @@ def load_tagged_files_context(
     def score_doc(doc: dict) -> int:
         name_l = os.path.basename(doc["path"]).lower()
         txt_l = doc["text"].lower()
-        return sum((3 if w in name_l else 0) + (2 if w in txt_l else 0) for w in set(q_words))
+        tag_bonus = 3 * len(req_tags & set(doc["tags"])) if req_tags else 0
+        return tag_bonus + sum((3 if w in name_l else 0) + (2 if w in txt_l else 0) for w in set(q_words))
 
     candidates.sort(key=score_doc, reverse=True)
     selected = candidates[:max_files]
@@ -234,6 +307,87 @@ def load_tagged_files_context(
     return "\n\n".join(sections), used_names
 
 
+def infer_tags_for_question(
+    base_url: str,
+    models: list[dict],
+    prompt: str,
+    scope_dir: str | None,
+) -> list[tuple[str, float]]:
+    _, indexed_tags = get_known_and_indexed_tags(scope_dir)
+    if not indexed_tags:
+        print(
+            "(auto-tag: no tagged files indexed yet; run 'aitag <folder>' or 'ainote')",
+            file=sys.stderr,
+            flush=True,
+        )
+        return []
+
+    dec_override = os.environ.get("LLAMA_DECISION_MODEL")
+    dec_model = ""
+    dec_info = None
+    if dec_override:
+        dec_model = dec_override
+        for m in models:
+            if m.get("id") == dec_override:
+                dec_info = m
+                break
+    else:
+        for m in models:
+            arch = m.get("architecture") or {}
+            if "decisions" in (arch.get("output_modalities") or []):
+                dec_model, dec_info = m["id"], m
+                break
+
+    if not dec_model:
+        print("(auto-tag: no Laya decision model available)", file=sys.stderr, flush=True)
+        return []
+
+    dec_status = ((dec_info or {}).get("status") or {}).get("value")
+    if dec_info is not None and dec_status != "loaded":
+        print(f"(loading {dec_model}...)", file=sys.stderr, flush=True)
+
+    tax_groups, tax_tags, tag_groups, _ = local_ai_kb.load_tag_taxonomy()
+    groups_lower = {k.lower(): v for k, v in tax_groups.items()}
+    tax_lower = {k.lower(): v for k, v in tax_tags.items()}
+    tag_groups_lower = {k.lower(): v.lower() for k, v in tag_groups.items()}
+    cand_tags = {tag: tax_lower.get(tag, tag.replace("-", " ")) for tag in sorted(indexed_tags)}
+
+    norm = local_ai_kb.normalize_for_decision(prompt, filename="", max_chars=900)
+    if len(norm) < 3:
+        norm = prompt.strip()[:900]
+
+    try:
+        resp = local_ai_kb.classify_two_stage_laya(
+            base_url,
+            dec_model,
+            norm,
+            groups=groups_lower,
+            tags=cand_tags,
+            tag_groups=tag_groups_lower,
+            group_prefix="Is this question about",
+            tag_prefix="Is this question about",
+            flat_cutoff=8,
+            timeout=60,
+        )
+    except local_ai_kb.SystemOneError as e:
+        print(f"(auto-tag failed: {e})", file=sys.stderr, flush=True)
+        return []
+
+    group_scores = resp.get("group_scores") or {}
+    tag_scores = resp.get("tag_scores") or {}
+    picked = local_ai_kb.select_multi_tags(
+        tag_scores,
+        group_scores,
+        tag_groups_lower,
+        primary_threshold=0.35,
+        secondary_threshold=0.50,
+        max_delta=0.20,
+        max_tags=3,
+        min_secondary_group_conf=0.35,
+    )
+    return [(item["tag"], round(item["score"], 2)) for item in picked]
+
+
 def stream_chat(
     base_url: str,
     model_id: str,
@@ -241,13 +395,25 @@ def stream_chat(
     think: bool,
     kb_text: str = "",
     file_context: str = "",
+    notes_context: str = "",
 ) -> None:
     sys_content = SYSTEM_PROMPT
     if kb_text:
         sys_content += f"\n\nInternal knowledge (use if relevant to the user's question):\n{kb_text}"
+    if notes_context:
+        sys_content += (
+            f"\n\nToday's date is {date.today().isoformat()}. "
+            "Pay attention to each note's as_of, updated, and expires dates: if a fact (such as an age, price, or "
+            "temporary status) may be stale or expired relative to today, explicitly mention when it was "
+            "recorded and note that it may have changed.\n"
+            "Personal Obsidian notes (use if relevant to the user's question):\n"
+            f"{notes_context}"
+        )
     if file_context:
         sys_content += (
-            "\n\nTagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
+            f"\n\nToday's date is {date.today().isoformat()}. "
+            "Pay attention to any as_of, updated, or expires dates in the files below.\n"
+            "Tagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
             f"{file_context}"
         )
     payload: dict = {
@@ -349,6 +515,7 @@ def main() -> None:
             print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
 
         kb_text = ""
+        notes_context = ""
         if opts["use_kb"]:
             kb_text = local_ai_kb.load_knowledge(
                 opts["prompt"],
@@ -356,6 +523,18 @@ def main() -> None:
                 max_matched_chars=1200,
                 include_all_summary=opts["force_kb"],
             )
+            notes_context, obs_names = local_ai_kb.load_obsidian_notes(opts["prompt"])
+            if obs_names:
+                print(f"(notes: {', '.join(obs_names)})", file=sys.stderr, flush=True)
+
+        if opts["auto_tag"] and not opts["tags"]:
+            inferred = infer_tags_for_question(base_url, models, opts["prompt"], opts["dir"])
+            if inferred:
+                opts["tags"] = [t for t, _ in inferred]
+                tag_msg = ", ".join(f"{t} ({s:.2f})" for t, s in inferred)
+                print(f"(auto-tag: {tag_msg})", file=sys.stderr, flush=True)
+            else:
+                print("(auto-tag: no matching tag)", file=sys.stderr, flush=True)
 
         file_context = ""
         if opts["tags"] or opts["group"]:
@@ -364,7 +543,7 @@ def main() -> None:
             )
             print(f"(using {', '.join(used_names)})", file=sys.stderr, flush=True)
 
-        stream_chat(base_url, model_id, opts["prompt"], opts["think"], kb_text, file_context)
+        stream_chat(base_url, model_id, opts["prompt"], opts["think"], kb_text, file_context, notes_context)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)

@@ -10,11 +10,12 @@ Built for **local-first privacy** (loopback-enforced `127.0.0.1` / `::1` / `loca
 
 | Command | Model | Purpose |
 | :--- | :--- | :--- |
-| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, or Q&A from tagged PDFs (`--tag`, `--group`) |
+| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, or Q&A from tagged files (`--tag [tag]`, `--auto-tag`, `--group`) |
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
 | `ailearn` | Local text LLM | Reads `man`, package info, and script headers (passive by default; `--exec-help` opt-in) into Markdown tool cards |
+| `ainote` | Local decision model (`Laya`) | Capture thoughts into Obsidian/notes with topic splitting, tags, `[[wikilinks]]`, and expiry detection |
 | `aihelp` | *(instant, no LLM)* | Cheat sheet, reindex maintenance table, and live `llama.cpp` + folder status |
 | `opencode-local` | Local text LLM | Launch OpenCode strictly against your local `llama.cpp` server (`--standalone`) |
 

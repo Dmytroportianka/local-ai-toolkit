@@ -176,11 +176,12 @@ def main() -> None:
         print_table(
             ["Command", "Model", "When to Use"],
             [
-                ["ai", "Text LLM", "Quick trivia, piped diffs/logs, or Q&A from tagged files (--tag, --group, -k, -t)"],
+                ["ai", "Text LLM", "Quick trivia, piped diffs/logs, or Q&A from tagged files (--tag [tag], --group, -k, -t)"],
                 ["aicmd", "Text LLM", "Plain English -> runnable shell command with [r]un/[c]opy/[e]dit/[?]explain/[a]refine"],
                 ["aitag", "Laya (dec)", "Tag & group files/PDFs into SQLite + xattrs (--dry-run, --find, --list, --clear)"],
                 ["aisearch", "Text LLM", "Agentic search across PDFs/docs/notes (-d, -k, --tag, --group, --reindex)"],
                 ["ailearn", "Text LLM", "Learn CLI binaries/history into ~/.config/ai-knowledge/tools/*.md (--sync, --from-history)"],
+                ["ainote", "Laya (dec)", "Capture thoughts into notes/Obsidian with split topics, tags, [[links]] & expiry (--check-expiry, --list)"],
                 ["opencode-local", "Text LLM", "Offline/zero-cost OpenCode session locked to local llama.cpp"],
                 ["aihelp", "(instant)", "Show this cheat sheet + live server/index status (-s for status only)"],
             ],
@@ -197,7 +198,10 @@ def main() -> None:
         print("  aisearch -d ~/Documents --tag drivers-license  # instant tag filter")
         print("  aisearch -d ~/Documents driver license         # agentic search (uses tags + reads PDFs)")
         print("  ai --tag tax what was my 2025 dividend total   # answer directly from tagged files")
+        print("  ai --tag how old am I?                         # auto-detect tag via Laya and answer from tagged files")
         print("  ailearn --from-history 10                      # generate tool cards from recent shell commands")
+        print("  ainote \"my keyboard type is dasbob\"            # save thought to notes/Obsidian with tags & links")
+        print("  ainote --check-expiry                          # audit notes for expired or time-sensitive facts")
         print()
 
     print(c("=== What Needs Reindexing ===", "1;36", use_color))

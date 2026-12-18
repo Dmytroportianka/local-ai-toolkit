@@ -26,6 +26,7 @@ aicmd_mod = load_bin_module("aicmd")
 aisearch_mod = load_bin_module("aisearch")
 aitag_mod = load_bin_module("aitag")
 ailearn_mod = load_bin_module("ailearn")
+ainote_mod = load_bin_module("ainote")
 
 
 class TestAiCli(unittest.TestCase):
@@ -33,7 +34,35 @@ class TestAiCli(unittest.TestCase):
         with mock.patch("sys.stdin.isatty", return_value=True):
             opts = ai_mod.parse_args(["--tag", "tax,finance", "what", "does", "ls", "-la", "do"])
         self.assertEqual(opts["tags"], ["tax", "finance"])
+        self.assertFalse(opts["auto_tag"])
         self.assertEqual(opts["prompt"], "what does ls -la do")
+
+    def test_explicit_known_tag_and_auto_tag_variants(self) -> None:
+        with (
+            mock.patch.object(ai_mod, "get_known_and_indexed_tags", return_value=({"family", "profile"}, {"family"})),
+            mock.patch("sys.stdin.isatty", return_value=True),
+        ):
+            opts_explicit = ai_mod.parse_args(["--tag", "family", "what", "is", "my", "wife's", "name?"])
+            self.assertEqual(opts_explicit["tags"], ["family"])
+            self.assertFalse(opts_explicit["auto_tag"])
+
+            opts_auto_omitted = ai_mod.parse_args(["--tag", "how", "old", "am", "I?"])
+            self.assertEqual(opts_auto_omitted["tags"], [])
+            self.assertTrue(opts_auto_omitted["auto_tag"])
+            self.assertEqual(opts_auto_omitted["prompt"], "how old am I?")
+
+            opts_auto_kw = ai_mod.parse_args(["--tag", "auto", "how", "old", "am", "I?"])
+            self.assertTrue(opts_auto_kw["auto_tag"])
+            self.assertEqual(opts_auto_kw["prompt"], "how old am I?")
+
+            opts_auto_before_flag = ai_mod.parse_args(["--tag", "-d", "/tmp", "how", "old", "am", "I?"])
+            self.assertTrue(opts_auto_before_flag["auto_tag"])
+            self.assertEqual(opts_auto_before_flag["dir"], "/tmp")
+            self.assertEqual(opts_auto_before_flag["prompt"], "how old am I?")
+
+            opts_short_auto = ai_mod.parse_args(["-a", "what", "keyboard", "do", "I", "use?"])
+            self.assertTrue(opts_short_auto["auto_tag"])
+            self.assertEqual(opts_short_auto["prompt"], "what keyboard do I use?")
 
 
 class TestAicmdCli(unittest.TestCase):
@@ -103,13 +132,18 @@ class TestAitagCli(unittest.TestCase):
     def test_classify_with_retry_shrinks_on_batch_error(self) -> None:
         calls: list[int] = []
 
-        def fake_call(base_url, model_id, state, groups, tags):
+        def fake_two_stage(base_url, model_id, state, groups, tags, tag_groups, **kwargs):
             calls.append(len(state))
             if len(calls) == 1:
-                raise aitag_mod.SystemOneError("HTTP 500: input (630 tokens) is too large to process")
-            return {"answers": {"group": {"choice": "finance", "probabilities": {"finance": 0.9}}}}
+                raise aitag_mod.local_ai_kb.SystemOneError("HTTP 500: input (630 tokens) is too large to process")
+            return {
+                "group_scores": {"finance": 0.9},
+                "selected_groups": ["finance"],
+                "tag_scores": {"invoice": 0.88},
+                "extra_answers": {},
+            }
 
-        with mock.patch.object(aitag_mod, "call_systemone", side_effect=fake_call):
+        with mock.patch.object(aitag_mod.local_ai_kb, "classify_two_stage_laya", side_effect=fake_two_stage):
             res = aitag_mod.classify_with_retry(
                 "http://127.0.0.1:9931",
                 "laya",
@@ -117,10 +151,11 @@ class TestAitagCli(unittest.TestCase):
                 "invoice.pdf",
                 {"finance": "bills", "notes": "notes"},
                 {"invoice": "invoice"},
+                {"invoice": "finance"},
             )
         self.assertEqual(len(calls), 2)
         self.assertGreater(calls[0], calls[1])
-        self.assertEqual(res["answers"]["group"]["choice"], "finance")
+        self.assertEqual(res["tag_scores"]["invoice"], 0.88)
 
 
 class TestAilearnCli(unittest.TestCase):
@@ -159,6 +194,201 @@ class TestAilearnCli(unittest.TestCase):
                 mock.patch.dict(os.environ, {"HISTFILE": os.path.join(fake_home, ".zsh_history")}),
             ):
                 self.assertEqual(ailearn_mod.read_shell_history_commands(), ["incus"])
+
+
+class TestAinoteCli(unittest.TestCase):
+    def test_split_and_group_clauses(self) -> None:
+        clauses = ainote_mod.split_into_clauses(
+            "my keyboard type is dasbob. my wife's name is Elena. I am 33 years old"
+        )
+        self.assertEqual(len(clauses), 3)
+
+        classified = [
+            {
+                "text": clauses[0],
+                "primary_tag": "hardware",
+                "group": "personal",
+                "group_conf": 0.9,
+                "folder": "hardware",
+                "tags": [{"tag": "hardware", "score": 0.9}],
+                "is_expiring": False,
+                "exp_score": 0.1,
+            },
+            {
+                "text": clauses[1],
+                "primary_tag": "family",
+                "group": "personal",
+                "group_conf": 0.86,
+                "folder": "family",
+                "tags": [{"tag": "family", "score": 0.86}],
+                "is_expiring": False,
+                "exp_score": 0.1,
+            },
+            {
+                "text": clauses[2],
+                "primary_tag": "profile",
+                "group": "identity",
+                "group_conf": 0.85,
+                "folder": "personal",
+                "tags": [{"tag": "profile", "score": 0.85}],
+                "is_expiring": True,
+                "exp_score": 0.87,
+            },
+        ]
+        grouped = ainote_mod.group_classified_clauses(classified)
+        self.assertEqual(len(grouped), 3)
+        self.assertEqual([g["primary_tag"] for g in grouped], ["hardware", "family", "profile"])
+
+        # Same tag + same expiring status merges into one note
+        same_topic = [
+            dict(classified[0], text="my keyboard type is dasbob"),
+            dict(classified[0], text="it uses low-profile choc switches"),
+        ]
+        merged = ainote_mod.group_classified_clauses(same_topic)
+        self.assertEqual(len(merged), 1)
+        self.assertIn("choc switches", merged[0]["text"])
+
+    def test_derive_title_and_local_matching(self) -> None:
+        self.assertEqual(ainote_mod.derive_title("my keyboard type is dasbob", "hardware", None), "Dasbob Keyboard")
+        self.assertEqual(ainote_mod.derive_title("my wife's name is Elena", "family", None), "Wife Elena")
+        self.assertEqual(ainote_mod.derive_title("I am 33 years old", "profile", None), "Age")
+
+        notes = [
+            {
+                "rel_path": "hardware/Dasbob Keyboard.md",
+                "abs_path": "/tmp/v/hardware/Dasbob Keyboard.md",
+                "stem": "Dasbob Keyboard",
+                "title": "Dasbob Keyboard",
+                "tags": ["hardware"],
+            },
+            {
+                "rel_path": "finance/Stocks.md",
+                "abs_path": "/tmp/v/finance/Stocks.md",
+                "stem": "Stocks",
+                "title": "Stocks",
+                "tags": ["investing"],
+            },
+        ]
+        action, target, links = ainote_mod.find_local_match_and_links(
+            "my dasbob keyboard uses low-profile choc switches",
+            "Dasbob Keyboard Switches",
+            "hardware",
+            notes,
+            force_new=False,
+            no_links=False,
+        )
+        self.assertEqual(action, "append")
+        self.assertEqual(target["stem"], "Dasbob Keyboard")
+        self.assertEqual(links, [])
+
+        action2, _, links2 = ainote_mod.find_local_match_and_links(
+            "new keycaps for dasbob",
+            "Keycaps",
+            "hardware",
+            notes,
+            force_new=False,
+            no_links=False,
+        )
+        self.assertEqual(action2, "create")
+        self.assertEqual([lk["target"] for lk in links2], ["Dasbob Keyboard"])
+
+    def test_pronoun_continuation_and_family_titles(self) -> None:
+        clauses1 = ainote_mod.split_into_clauses(
+            "my name is Alex. i was born in 1990 May 12th. my wifes name Elena. she was born in 1991 July 4th"
+        )
+        self.assertEqual(
+            clauses1,
+            [
+                "my name is Alex.",
+                "i was born in 1990 May 12th.",
+                "my wifes name Elena. she was born in 1991 July 4th",
+            ],
+        )
+
+        clauses2 = ainote_mod.split_into_clauses("my keyboard is dasbob. it uses choc switches")
+        self.assertEqual(clauses2, ["my keyboard is dasbob. it uses choc switches"])
+
+        self.assertEqual(
+            ainote_mod.derive_title("my wifes name Elena. she was born in 1991 July 4th", "family", None),
+            "Wife Elena",
+        )
+        self.assertEqual(
+            ainote_mod.derive_title("my name is Alex. i was born in 1990 May 12th", "profile", None),
+            "Profile",
+        )
+
+    def test_render_frontmatter_quotes_colons(self) -> None:
+        fm = ainote_mod.render_frontmatter(
+            {"title": "Test", "tags": ["hardware"], "summary": "Note: dasbob"}
+        )
+        self.assertIn('summary: "Note: dasbob"', fm)
+
+    def test_conflict_candidates_and_markdown_mutators(self) -> None:
+        sample = (
+            "---\n"
+            "title: Profile\n"
+            "group: identity\n"
+            "tags: [profile]\n"
+            "created: 2026-12-18\n"
+            "updated: 2026-12-18\n"
+            "---\n\n"
+            "# Profile\n\n"
+            "- **Name:** Alex Example\n"
+            "- **Phone:** +1 555-0100\n\n"
+            "## Related\n"
+            "- [[Hardware Setup]] — Laptop and keyboard\n"
+        )
+        vault_notes = [
+            {
+                "rel_path": "personal/Profile.md",
+                "abs_path": "/tmp/v/personal/Profile.md",
+                "stem": "Profile",
+                "title": "Profile",
+                "group": "identity",
+                "tags": ["profile"],
+                "body": sample.split("---\n\n", 1)[1],
+                "raw": sample,
+            }
+        ]
+        # Bold key match finds Profile.md and puts Phone line first
+        cands = ainote_mod.find_conflict_candidates(
+            "my new phone number is +1 555-0199",
+            ["credentials"],
+            vault_notes,
+            item_group="identity",
+        )
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["note"]["rel_path"], "personal/Profile.md")
+        self.assertEqual(cands[0]["matched_lines"][0][2], "- **Phone:** +1 555-0100")
+
+        # Words only in ## Related must not trigger candidates
+        rel_cands = ainote_mod.find_conflict_candidates(
+            "my keyboard switches changed",
+            ["hardware"],
+            vault_notes,
+            item_group="personal",
+        )
+        self.assertEqual(rel_cands, [])
+
+        replaced = ainote_mod.build_replaced_note_markdown(
+            sample,
+            "- **Phone:** +1 555-0100",
+            "**Phone:** +1 555-0199",
+            {"title": "Profile", "links": []},
+            "identity",
+            ["profile"],
+        )
+        self.assertIn("- **Phone:** +1 555-0199", replaced)
+        self.assertNotIn("555-0100", replaced)
+        self.assertIn("## Related\n- [[Hardware Setup]]", replaced)
+
+        deleted, empty_flag = ainote_mod.build_deleted_line_note_markdown(
+            sample, "- **Phone:** +1 555-0100", ["profile"]
+        )
+        self.assertNotIn("555-0100", deleted)
+        self.assertIn("- **Name:** Alex Example", deleted)
+        self.assertFalse(empty_flag)
+        self.assertIn("## Related\n- [[Hardware Setup]]", deleted)
 
 
 if __name__ == "__main__":

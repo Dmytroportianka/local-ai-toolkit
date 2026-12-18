@@ -10,8 +10,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, os.path.expanduser("~/.local/lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -38,10 +36,6 @@ TEXT_EXTS = {
     ".tsx", ".jsx", ".sh", ".fish", ".rs", ".go", ".c", ".h", ".cpp", ".java",
     ".rb", ".sql", ".tex",
 }
-
-
-class SystemOneError(Exception):
-    """Raised when a /v1/systemone call fails for a single file."""
 
 
 def usage(file=sys.stdout) -> None:
@@ -278,47 +272,6 @@ def collect_files(target: str, max_depth: int) -> list[dict]:
     return items
 
 
-def call_systemone(
-    base_url: str,
-    model_id: str,
-    state: str,
-    groups: dict[str, str],
-    tags: dict[str, str],
-) -> dict:
-    questions: dict[str, dict] = {}
-    if len(groups) >= 2:
-        questions["group"] = {
-            "type": "choice",
-            "instructions": "Choose the document category.",
-            "criteria": groups,
-        }
-    for key, desc in tags.items():
-        questions[f"tag__{key}"] = {
-            "type": "noul",
-            "instructions": f"Is this a {desc}?",
-        }
-
-    payload = {
-        "model": model_id,
-        "state": state,
-        "questions": questions,
-    }
-    req = urllib.request.Request(
-        f"{base_url}/v1/systemone",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace").strip()
-        raise SystemOneError(f"HTTP {e.code}: {body}") from e
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
-        raise SystemOneError(str(e)) from e
-
-
 def classify_with_retry(
     base_url: str,
     model_id: str,
@@ -326,6 +279,7 @@ def classify_with_retry(
     filename: str,
     groups: dict[str, str],
     tags: dict[str, str],
+    tag_groups: dict[str, str],
 ) -> dict | None:
     last_err: Exception | None = None
     for limit in (1500, 900, 450):
@@ -336,8 +290,18 @@ def classify_with_retry(
         if len(norm_text) < 10:
             return None
         try:
-            return call_systemone(base_url, model_id, norm_text, groups, tags)
-        except SystemOneError as e:
+            return local_ai_kb.classify_two_stage_laya(
+                base_url,
+                model_id,
+                norm_text,
+                groups=groups,
+                tags=tags,
+                tag_groups=tag_groups,
+                group_prefix="Is this document about",
+                tag_prefix="Is this a",
+                flat_cutoff=8,
+            )
+        except local_ai_kb.SystemOneError as e:
             last_err = e
             msg = str(e).lower()
             if "too large" in msg or "batch size" in msg or "token" in msg or "context" in msg:
@@ -502,8 +466,9 @@ def main() -> None:
                         os.path.basename(item["rel"]),
                         groups,
                         tags,
+                        tag_groups,
                     )
-                except SystemOneError as e:
+                except local_ai_kb.SystemOneError as e:
                     print(f"Warning: {item['rel']} failed: {e}", file=sys.stderr)
                     continue
 
@@ -511,26 +476,41 @@ def main() -> None:
                     print(f"{item['rel']}  [skipped: empty]")
                     continue
 
-                answers = resp.get("answers") or {}
-                grp_ans = answers.get("group") or {}
-                raw_choice = str(grp_ans.get("choice") or "unclassified")
-                probs = grp_ans.get("probabilities") or {}
-                grp_prob = float(probs.get(raw_choice) or 0.0)
-                group_name = raw_choice if grp_prob >= opts["min_group_conf"] else "unclassified"
+                group_scores = resp.get("group_scores") or {}
+                tag_scores = resp.get("tag_scores") or {}
 
-                assigned_tags: list[dict] = []
-                for key in tags:
-                    ans = answers.get(f"tag__{key}") or {}
-                    score = float(ans.get("noul") or 0.0)
-                    if score >= opts["threshold"]:
-                        assigned_tags.append({"tag": key, "score": round(score, 4)})
+                if group_scores:
+                    raw_choice, grp_prob = max(group_scores.items(), key=lambda item_g: item_g[1])
+                    group_name = raw_choice if grp_prob >= opts["min_group_conf"] else "unclassified"
+                else:
+                    grp_prob = 0.0
+                    group_name = "unclassified"
+
+                assigned_tags = local_ai_kb.select_multi_tags(
+                    tag_scores,
+                    group_scores,
+                    tag_groups,
+                    primary_threshold=opts["threshold"],
+                    secondary_threshold=opts["threshold"],
+                    max_delta=0.30,
+                    max_tags=4,
+                    min_secondary_group_conf=opts["min_group_conf"],
+                )
+
+                if item["ext"] == ".md":
+                    seen_tags = {t["tag"].lower() for t in assigned_tags}
+                    for fm_tag in local_ai_kb.extract_frontmatter_tags(text):
+                        if fm_tag.lower() not in seen_tags:
+                            seen_tags.add(fm_tag.lower())
+                            assigned_tags.append({"tag": fm_tag, "score": 1.0})
+
                 assigned_tags.sort(key=lambda t: t["score"], reverse=True)
 
-                if assigned_tags and grp_prob < 0.50:
+                if assigned_tags:
                     inferred = tag_groups.get(assigned_tags[0]["tag"])
                     if inferred:
                         group_name = inferred
-                        grp_prob = assigned_tags[0]["score"]
+                        grp_prob = max(group_scores.get(inferred, 0.0), assigned_tags[0]["score"])
 
                 if not opts["dry_run"]:
                     conn.execute(

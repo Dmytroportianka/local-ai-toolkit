@@ -149,6 +149,121 @@ class TestTaxonomyAndKnowledge(unittest.TestCase):
             finally:
                 local_ai_kb.CACHE_DB = orig_db
 
+    def test_select_multi_tags_filters_weak_cross_group_noise(self) -> None:
+        tag_groups = {"ssn": "identity", "profile": "identity", "banking": "finance", "career": "work"}
+        # Weak fallback group (finance=0.15 < 0.35) should be filtered out
+        picked = local_ai_kb.select_multi_tags(
+            {"ssn": 0.96, "profile": 0.85, "banking": 0.84},
+            {"identity": 0.83, "finance": 0.15},
+            tag_groups,
+            primary_threshold=0.55,
+            secondary_threshold=0.60,
+            max_delta=0.20,
+            max_tags=3,
+            min_secondary_group_conf=0.35,
+        )
+        self.assertEqual([p["tag"] for p in picked], ["ssn", "profile"])
+
+        # Genuine cross-group hit (both groups >= 0.35) should be kept
+        picked_cross = local_ai_kb.select_multi_tags(
+            {"code": 0.88, "career": 0.72},
+            {"work": 0.85, "personal": 0.50},
+            tag_groups,
+            primary_threshold=0.55,
+            secondary_threshold=0.60,
+            max_delta=0.20,
+            max_tags=3,
+            min_secondary_group_conf=0.35,
+        )
+        self.assertEqual([p["tag"] for p in picked_cross], ["code", "career"])
+
+
+class TestObsidianHelpers(unittest.TestCase):
+    def test_parse_frontmatter_and_tags_and_wikilinks(self) -> None:
+        sample = (
+            "---\n"
+            'title: "Dasbob Keyboard"\n'
+            "group: personal\n"
+            'tags: [hardware, "dasbob_v2"]\n'
+            'summary: "Note: my keyboard is dasbob"\n'
+            "---\n\n"
+            "# Dasbob Keyboard\n\n"
+            "My keyboard type is dasbob.\n\n"
+            "```md\n[[NotALink]]\n```\n\n"
+            "## Related\n"
+            "- [[Switch Setup|My Switches]]\n"
+            "- [[Family#Wife]]\n"
+        )
+        meta, body = local_ai_kb.parse_frontmatter(sample)
+        self.assertEqual(meta["title"], "Dasbob Keyboard")
+        self.assertEqual(meta["summary"], "Note: my keyboard is dasbob")
+        self.assertIn("My keyboard type is dasbob.", body)
+        self.assertEqual(local_ai_kb.extract_frontmatter_tags(sample), ["hardware", "dasbob-v2"])
+        self.assertEqual(local_ai_kb.extract_wikilinks(sample), ["Switch Setup", "Family"])
+
+        no_fm_meta, no_fm_body = local_ai_kb.parse_frontmatter("plain note")
+        self.assertEqual(no_fm_meta, {})
+        self.assertEqual(no_fm_body, "plain note")
+
+    def test_load_obsidian_notes_scoring_and_linked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "hardware"))
+            os.makedirs(os.path.join(tmp, "personal"))
+            with open(os.path.join(tmp, "hardware", "Dasbob Keyboard.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "---\n"
+                    "title: Dasbob Keyboard\n"
+                    "tags: [hardware, keyboard]\n"
+                    "as_of: 2026-12-18\n"
+                    "updated: 2026-12-18\n"
+                    "---\n\n"
+                    "My keyboard is dasbob.\n\n"
+                    "## Related\n"
+                    "- [[Choc Switches]]\n"
+                )
+            with open(os.path.join(tmp, "hardware", "Choc Switches.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Choc Switches\ntags: [hardware]\n---\n\nLow-profile tactile switches.\n")
+            with open(os.path.join(tmp, "personal", "Age.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "---\n"
+                    "title: Age\n"
+                    "tags: [profile]\n"
+                    "as_of: 2026-12-18\n"
+                    "expires: 2027-12-18\n"
+                    "---\n\n"
+                    "I am 33 years old.\n"
+                )
+
+            ctx, names = local_ai_kb.load_obsidian_notes("what keyboard do I use?", vault_dir=tmp)
+            self.assertIn("hardware/Dasbob Keyboard.md", names)
+            self.assertIn("hardware/Choc Switches.md", names)
+            self.assertIn("as_of: 2026-12-18", ctx)
+            self.assertIn("Low-profile tactile switches.", ctx)
+
+            ctx_triv, names_triv = local_ai_kb.load_obsidian_notes("what is the tallest mountain?", vault_dir=tmp)
+            self.assertEqual(ctx_triv, "")
+            self.assertEqual(names_triv, [])
+
+    def test_word_boundary_and_bold_key_obsidian_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "work"))
+            os.makedirs(os.path.join(tmp, "personal"))
+            with open(os.path.join(tmp, "work", "Career.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Career\ntags: [career]\n---\n\nReliable engineering career.\n")
+            with open(os.path.join(tmp, "personal", "Vehicles.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "---\ntitle: Vehicles\ntags: [vehicle]\n---\n\n"
+                    "- **Cars:** Honda CR-V\n"
+                    "- **Phone:** 555-0100\n"
+                )
+
+            _, car_names = local_ai_kb.load_obsidian_notes("what cars do I have?", vault_dir=tmp)
+            self.assertIn("personal/Vehicles.md", car_names)
+            self.assertNotIn("work/Career.md", car_names)
+
+            _, phone_names = local_ai_kb.load_obsidian_notes("what is my phone number?", vault_dir=tmp)
+            self.assertIn("personal/Vehicles.md", phone_names)
+
 
 if __name__ == "__main__":
     unittest.main()

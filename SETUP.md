@@ -7,7 +7,7 @@ This guide is a step-by-step playbook for a coding agent setting up `local-ai-to
 ## Phase 1 — Interactive Discovery
 
 Ask the user a few quick questions before installing:
-1. **Which commands do you want?** (Default: all 7 — `ai`, `aicmd`, `aitag`, `aisearch`, `ailearn`, `aihelp`, `opencode-local`).
+1. **Which commands do you want?** (Default: all 8 — `ai`, `aicmd`, `aitag`, `aisearch`, `ailearn`, `ainote`, `aihelp`, `opencode-local`).
 2. **Which document folders should `aihelp` and `folders.md` track?** (Default: `~/Documents`, `~/Downloads`, and any notes folder like `~/Notes` or `~/obsidian`).
 3. **Do you want OCR for scanned PDFs/images?** (Requires `tesseract`; ask before installing system packages).
 4. **Do you use OpenCode?** (Only needed if installing `opencode-local`).
@@ -46,7 +46,7 @@ Recommend and download (`llama download <hf-repo>`) models appropriate for the u
 | Apple Silicon 16–32 GB / 8–16 GB VRAM | 7B–14B `Q4_K_M` (e.g. Qwen3-8B / Qwen2.5-Coder-7B) | Strong tool & coding quality |
 | 24 GB+ VRAM / 64 GB+ Unified RAM | 14B–32B `Q4_K_M` | Strongest local quality & reasoning |
 
-For **`aitag`** (fast single-pass classification & multi-tagging via `/v1/systemone`):
+For **`aitag`** and **`ainote`** (fast single-pass classification, multi-tagging, and expiry detection via `/v1/systemone`):
 - Download `ggml-org/Laya-GGUF:Q8_0` (~430 MB, `output_modalities: ["decisions"]`).
 
 ---
@@ -108,7 +108,7 @@ For **`aitag`** (fast single-pass classification & multi-tagging via `/v1/system
 ## Phase 6 — Mandatory Verification Suite
 
 Run all of these checks before reporting completion (and clean up temp test files afterward):
-1. `which ai aicmd aitag aisearch ailearn aihelp opencode-local` (for installed commands).
+1. `which ai aicmd aitag aisearch ailearn ainote aihelp opencode-local` (for installed commands).
 2. `ai what is the tallest mountain` → concise direct answer, no `<think>` tags, exit 0.
 3. `aicmd --print list pdf files modified in the last 7 days` → clean single command, no markdown fences, exit 0.
 4. **End-to-end `aitag` + `aisearch` + `ai --tag` test**:
@@ -116,6 +116,7 @@ Run all of these checks before reporting completion (and clean up temp test file
    - Run `aitag /tmp/toolkit_verify` → verify `[identity]` + `drivers-license`.
    - Run `aisearch -d /tmp/toolkit_verify --tag drivers-license` → instant match.
    - Run `ai -d /tmp/toolkit_verify --tag drivers-license when does the permit expire` → answers `2029-05-11`.
+   - Run `ainote --yes --vault /tmp/toolkit_verify "my keyboard type is dasbob"` and `ai --tag -d /tmp/toolkit_verify what keyboard do I use?` → creates `hardware/Dasbob Keyboard.md` and auto-detects tag `hardware`.
    - Clean up `/tmp/toolkit_verify` and delete its rows from `~/.cache/aisearch/index.sqlite`.
 5. `aihelp` → completes in `< 0.5s`, shows running server, tool cards, and folder table.
 6. `opencode-local models` (if installed) → shows only `llama-cpp/...` and does NOT modify `~/.config/opencode/opencode.json`.

@@ -318,19 +318,19 @@
         <div class="card">
           <div class="step-num">STEP 4</div>
           <h3>Verify</h3>
-          <p>Runs an end-to-end test suite across <code>ai</code>, <code>aicmd</code>, <code>aitag</code>, <code>aisearch</code>, and <code>aihelp</code>.</p>
+          <p>Runs an end-to-end test suite across <code>ai</code>, <code>aicmd</code>, <code>aitag</code>, <code>aisearch</code>, <code>ainote</code>, and <code>aihelp</code>.</p>
         </div>
       </div>
     </section>
 
     <section>
-      <h2>The 7 Local Commands</h2>
+      <h2>The 8 Local Commands</h2>
       <p class="section-lead">Powered by <code>llama.cpp</code> router mode — a local text model + <code>Laya</code> decision model (<code>/v1/systemone</code>).</p>
       <div class="cmd-grid">
         <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">ai</span><span class="cmd-model">Text LLM</span></div>
-          <p>Quick terminal Q&amp;A, piped diffs/logs, or direct answers from tagged local PDFs.</p>
-          <div class="cmd-ex">ai --tag tax what was my dividend total</div>
+          <div class="cmd-head"><span class="cmd-name">ai</span><span class="cmd-model">Text LLM + Laya</span></div>
+          <p>Quick terminal Q&amp;A, piped diffs/logs, or answers from tagged files (with Laya <code>--tag</code> auto-detection).</p>
+          <div class="cmd-ex">ai --tag what was my dividend total</div>
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">aicmd</span><span class="cmd-model">Text LLM</span></div>
@@ -351,6 +351,11 @@
           <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM</span></div>
           <p>Reads <code>man</code>, package metadata, and script headers (<code>--exec-help</code> opt-in) into Markdown tool cards.</p>
           <div class="cmd-ex">ailearn --from-history 12</div>
+        </div>
+        <div class="cmd-card">
+          <div class="cmd-head"><span class="cmd-name">ainote</span><span class="cmd-model">Laya (/v1/systemone)</span></div>
+          <p>Captures thoughts into Obsidian/notes with topic splitting, tags, <code>[[wikilinks]]</code>, and expiry checks.</p>
+          <div class="cmd-ex">ainote "my keyboard type is dasbob"</div>
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">aihelp</span><span class="cmd-model">Instant (no LLM)</span></div>

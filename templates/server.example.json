@@ -11,5 +11,6 @@
     "~/Documents",
     "~/Downloads",
     "~/.config/ai-knowledge"
-  ]
+  ],
+  "notes_dir": "~/obsidian/thoughts"
 }

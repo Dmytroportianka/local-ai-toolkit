@@ -1,0 +1,1923 @@
+#!/usr/bin/env python3
+"""Capture thoughts into Obsidian/notes using Laya decision-model tagging, atomic splitting, [[wikilinks]], and expiry detection."""
+
+from datetime import date
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+TAG_THRESHOLD = 0.55
+EXPIRY_THRESHOLD = 0.55
+CONFLICT_THRESHOLD = 0.55
+BELONGS_THRESHOLD = 0.70
+
+GROUP_FOLDERS: dict[str, str] = {
+    "identity": "personal",
+    "personal": "personal",
+    "finance": "finance",
+    "medical": "medical",
+    "work": "work",
+    "learning": "learning",
+    "notes": "thoughts",
+}
+TAG_FOLDER_OVERRIDES: dict[str, str] = {
+    "family": "family",
+    "friends": "people",
+    "hardware": "hardware",
+    "travel": "travel",
+    "todo": "tasks",
+}
+
+
+def resolve_note_folder(tag: str, group: str) -> str:
+    if tag in TAG_FOLDER_OVERRIDES:
+        return TAG_FOLDER_OVERRIDES[tag]
+    if group in GROUP_FOLDERS:
+        return GROUP_FOLDERS[group]
+    return group or "thoughts"
+
+EXPIRING_QUESTION = (
+    "Does this statement contain a time-sensitive or expiring fact that will become outdated "
+    "or wrong later (such as a current age, temporary status, expiration date, or current price)?"
+)
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: ainote [options] [--] [thought...]\n"
+        "       ainote --list [-d VAULT]\n"
+        "       ainote --link [RELPATH] [-d VAULT] [--dry-run]\n"
+        "       ainote --check-expiry [-d VAULT] [--fast] [--write] [--dry-run]\n"
+        "\n"
+        "Capture thoughts into your Obsidian/notes folder (default: ~/obsidian/thoughts)\n"
+        "using Laya decision-model tagging, atomic topic splitting, [[wikilinks]],\n"
+        "expiring-fact detection, and aitag indexing.\n"
+        "Reads from positional args, piped stdin, or interactive stdin (Ctrl-D).\n"
+        "\n"
+        "Options:\n"
+        "  -d, --vault DIR             Notes/Obsidian vault path (default: $AI_OBSIDIAN_DIR or ~/obsidian/thoughts)\n"
+        "  -f, --folder SUB            Force subfolder inside vault\n"
+        "  -T, --title TITLE           Explicit note title override\n"
+        "  -t, --tag TAGS              Extra comma-separated tags (repeatable)\n"
+        "      --append RELPATH        Force appending into an existing note (relative to vault)\n"
+        "      --new                   Force creating a new note (never append)\n"
+        "  -y, --yes                   Non-interactive: auto date-stamp expiring facts without prompting\n"
+        "      --no-split              Treat entire input as one note without clause splitting\n"
+        "      --llm                   Opt-in to local text LLM for prose/title/summary generation\n"
+        "      --no-links              Skip [[wikilinks]] and backlinks\n"
+        "      --no-backlinks          Add outgoing [[wikilinks]] only; do not edit linked notes\n"
+        "      --no-conflict-check     Skip Laya conflict/update/removal check against existing notes\n"
+        "      --no-aitag              Skip SQLite/xattr indexing\n"
+        "      --dry-run               Print planned actions, metadata, and Markdown without writing\n"
+        "  -e, --edit                  Open saved note in $EDITOR (default: nvim)\n"
+        "      --list                  List all notes in vault with folder, group, tags, and links\n"
+        "      --link [RELPATH]        Discover and add missing reciprocal [[wikilinks]] (uses text LLM)\n"
+        "      --check-expiry, --stale Audit vault for expired or time-sensitive facts (uses Laya)\n"
+        "      --fast                  With --check-expiry: check frontmatter expires dates only\n"
+        "      --write                 With --check-expiry: stamp expires/expiry_checked into frontmatter\n"
+        "  -m, --model MODEL           Override text model ID (for --llm / --link)\n"
+        "      --decision-model MODEL  Override Laya decision model (or set LLAMA_DECISION_MODEL)\n"
+        "  -v, --verbose               Show Laya scores and debug details\n"
+        "  -h, --help                  Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> dict:
+    opts = {
+        "vault": local_ai_kb.get_notes_dir(),
+        "folder": None,
+        "title": None,
+        "extra_tags": [],
+        "append": None,
+        "force_new": False,
+        "yes": False,
+        "no_split": False,
+        "llm": False,
+        "no_links": False,
+        "no_backlinks": False,
+        "no_conflict_check": False,
+        "no_aitag": False,
+        "dry_run": False,
+        "edit": False,
+        "list_mode": False,
+        "link_mode": False,
+        "link_target": None,
+        "check_expiry_mode": False,
+        "fast": False,
+        "write": False,
+        "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
+        "decision_model": os.environ.get("LLAMA_DECISION_MODEL"),
+        "verbose": False,
+        "thought": "",
+    }
+    positional: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            positional.extend(argv[i + 1 :])
+            break
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+            i += 1
+            continue
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg in ("-d", "--vault"):
+            if i + 1 >= len(argv):
+                print("Error: --vault requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["vault"] = os.path.expanduser(argv[i + 1])
+            i += 2
+        elif arg.startswith("--vault="):
+            opts["vault"] = os.path.expanduser(arg.split("=", 1)[1])
+            i += 1
+        elif arg in ("-f", "--folder"):
+            if i + 1 >= len(argv):
+                print("Error: --folder requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["folder"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--folder="):
+            opts["folder"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg in ("-T", "--title"):
+            if i + 1 >= len(argv):
+                print("Error: --title requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["title"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--title="):
+            opts["title"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg in ("-t", "--tag"):
+            if i + 1 >= len(argv):
+                print("Error: --tag requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["extra_tags"].extend(t.strip() for t in argv[i + 1].split(",") if t.strip())
+            i += 2
+        elif arg.startswith("--tag="):
+            opts["extra_tags"].extend(t.strip() for t in arg.split("=", 1)[1].split(",") if t.strip())
+            i += 1
+        elif arg == "--append":
+            if i + 1 >= len(argv):
+                print("Error: --append requires a relative path", file=sys.stderr)
+                sys.exit(2)
+            opts["append"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--append="):
+            opts["append"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--new":
+            opts["force_new"] = True
+            i += 1
+        elif arg in ("-y", "--yes"):
+            opts["yes"] = True
+            i += 1
+        elif arg == "--no-split":
+            opts["no_split"] = True
+            i += 1
+        elif arg == "--llm":
+            opts["llm"] = True
+            i += 1
+        elif arg == "--no-links":
+            opts["no_links"] = True
+            i += 1
+        elif arg == "--no-backlinks":
+            opts["no_backlinks"] = True
+            i += 1
+        elif arg == "--no-conflict-check":
+            opts["no_conflict_check"] = True
+            i += 1
+        elif arg == "--no-aitag":
+            opts["no_aitag"] = True
+            i += 1
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+            i += 1
+        elif arg in ("-e", "--edit"):
+            opts["edit"] = True
+            i += 1
+        elif arg == "--list":
+            opts["list_mode"] = True
+            i += 1
+        elif arg == "--link":
+            opts["link_mode"] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["link_target"] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith("--link="):
+            opts["link_mode"] = True
+            opts["link_target"] = arg.split("=", 1)[1] or None
+            i += 1
+        elif arg in ("--check-expiry", "--stale"):
+            opts["check_expiry_mode"] = True
+            i += 1
+        elif arg == "--fast":
+            opts["fast"] = True
+            i += 1
+        elif arg == "--write":
+            opts["write"] = True
+            i += 1
+        elif arg in ("-m", "--model"):
+            if i + 1 >= len(argv):
+                print("Error: --model requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["model"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--model="):
+            opts["model"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--decision-model":
+            if i + 1 >= len(argv):
+                print("Error: --decision-model requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["decision_model"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--decision-model="):
+            opts["decision_model"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg in ("-v", "--verbose"):
+            opts["verbose"] = True
+            i += 1
+        else:
+            print(f"Error: unknown option '{arg}' (use -- before thought)", file=sys.stderr)
+            sys.exit(2)
+
+    if opts["append"] and opts["force_new"]:
+        print("Error: --append and --new cannot be used together", file=sys.stderr)
+        sys.exit(2)
+
+    if opts["list_mode"] or opts["link_mode"] or opts["check_expiry_mode"]:
+        if opts["link_mode"] and not opts["link_target"] and positional:
+            opts["link_target"] = " ".join(positional).strip()
+        return opts
+
+    pos_text = " ".join(positional).strip()
+    stdin_text = ""
+    if not sys.stdin.isatty():
+        stdin_text = sys.stdin.read().strip()
+    elif not pos_text:
+        print("Enter your thought (press Ctrl-D when done):", file=sys.stderr, flush=True)
+        stdin_text = sys.stdin.read().strip()
+
+    if pos_text and stdin_text:
+        thought = f"{pos_text}\n\n{stdin_text}"
+    else:
+        thought = pos_text or stdin_text
+
+    if not thought:
+        usage(sys.stderr)
+        sys.exit(1)
+
+    opts["thought"] = thought
+    return opts
+
+
+def scan_vault(vault_dir: str) -> tuple[list[str], list[dict]]:
+    if not os.path.isdir(vault_dir):
+        return [], []
+
+    folders: list[str] = []
+    notes: list[dict] = []
+    for root, dirs, files in os.walk(vault_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        rel_dir = os.path.relpath(root, vault_dir)
+        if rel_dir != ".":
+            folders.append(rel_dir)
+
+        for fname in sorted(files):
+            if fname.startswith(".") or not fname.lower().endswith(".md"):
+                continue
+            abs_p = os.path.join(root, fname)
+            rel_p = os.path.relpath(abs_p, vault_dir)
+            try:
+                st = os.stat(abs_p)
+                with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                    raw = f.read()
+            except OSError:
+                continue
+
+            meta, body = local_ai_kb.parse_frontmatter(raw)
+            stem = os.path.splitext(fname)[0]
+            title = str(meta.get("title") or stem)
+            tags = local_ai_kb.extract_frontmatter_tags(raw)
+            summary = str(meta.get("summary") or "")
+            if not summary:
+                for line in body.splitlines():
+                    s = line.strip()
+                    if s and not s.startswith("#") and not s.startswith("---"):
+                        summary = re.sub(r"\s+", " ", s)[:140]
+                        break
+            notes.append(
+                {
+                    "rel_path": rel_p,
+                    "abs_path": abs_p,
+                    "stem": stem,
+                    "title": title,
+                    "group": str(meta.get("group") or ""),
+                    "tags": tags,
+                    "summary": summary,
+                    "as_of": str(meta.get("as_of") or "").strip(),
+                    "expires": str(meta.get("expires") or "").strip(),
+                    "expiry_reason": str(meta.get("expiry_reason") or "").strip(),
+                    "expiry_checked": str(meta.get("expiry_checked") or "").strip(),
+                    "created": str(meta.get("created") or "").strip(),
+                    "updated": str(meta.get("updated") or "").strip(),
+                    "links": local_ai_kb.extract_wikilinks(raw),
+                    "body": body,
+                    "raw": raw,
+                    "mtime": st.st_mtime,
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                }
+            )
+
+    return sorted(folders), notes
+
+
+def classify_clause_laya(
+    base_url: str,
+    decision_model: str,
+    clause: str,
+    taxonomy: tuple[dict[str, str], dict[str, str], dict[str, str]] | None = None,
+) -> dict:
+    if taxonomy is None:
+        groups, all_tags, tag_groups, _ = local_ai_kb.load_tag_taxonomy()
+    else:
+        groups, all_tags, tag_groups = taxonomy
+
+    note_tags = {k: v for k, v in all_tags.items() if k.lower() != "notes"}
+
+    laya_clause = re.sub(
+        r"\b(wife|husband|mom|dad|mother|father|sister|brother|son|daughter)s\b",
+        r"\1's",
+        clause,
+        flags=re.IGNORECASE,
+    )
+    resp = None
+    for limit in (1500, 900, 450):
+        norm = local_ai_kb.normalize_for_decision(laya_clause, filename="", max_chars=limit)
+        if len(norm) < 4:
+            break
+        try:
+            resp = local_ai_kb.classify_two_stage_laya(
+                base_url,
+                decision_model,
+                norm,
+                groups=groups,
+                tags=note_tags,
+                tag_groups=tag_groups,
+                group_prefix="Is this note about",
+                tag_prefix="Is this note about",
+                extra_questions={"expiring": {"type": "noul", "instructions": EXPIRING_QUESTION}},
+                flat_cutoff=8,
+            )
+            break
+        except local_ai_kb.SystemOneError as e:
+            msg = str(e).lower()
+            if "too large" in msg or "batch size" in msg or "token" in msg or "context" in msg:
+                continue
+            print(f"Warning: Laya classification failed: {e}", file=sys.stderr)
+            break
+
+    group_scores = (resp or {}).get("group_scores") or {}
+    raw_scores = (resp or {}).get("tag_scores") or {}
+    extra_ans = (resp or {}).get("extra_answers") or {}
+    exp_score = float((extra_ans.get("expiring") or {}).get("noul") or 0.0)
+
+    selected_tags = local_ai_kb.select_multi_tags(
+        raw_scores,
+        group_scores,
+        tag_groups,
+        primary_threshold=TAG_THRESHOLD,
+        secondary_threshold=0.60,
+        max_delta=0.20,
+        max_tags=3,
+        min_secondary_group_conf=0.35,
+    )
+
+    if selected_tags:
+        top_tag = selected_tags[0]["tag"]
+        top_score = selected_tags[0]["score"]
+        group_name = tag_groups.get(top_tag, "notes")
+        folder = resolve_note_folder(top_tag, group_name)
+        group_conf = round(top_score, 4)
+    else:
+        refl_score = raw_scores.get("reflection", 0.0)
+        if refl_score >= 0.25:
+            top_tag = "reflection"
+            selected_tags = [{"tag": "reflection", "score": round(refl_score, 4)}]
+            group_conf = round(refl_score, 4)
+        else:
+            top_tag = "notes"
+            selected_tags = [{"tag": "notes", "score": 0.50}]
+            group_conf = 0.50
+        group_name = "notes"
+        folder = resolve_note_folder(top_tag, group_name)
+
+    return {
+        "text": clause.strip(),
+        "primary_tag": top_tag,
+        "group": group_name,
+        "group_conf": group_conf,
+        "folder": folder,
+        "tags": selected_tags,
+        "is_expiring": exp_score >= EXPIRY_THRESHOLD,
+        "exp_score": round(exp_score, 4),
+        "selected_groups": (resp or {}).get("selected_groups") or [],
+        "raw_scores": {k: round(v, 3) for k, v in raw_scores.items()},
+    }
+
+
+_CONTINUATION_START_RE = re.compile(
+    r"^(?:she|he|her|his|hers|they|their|theirs|it|its|that|this|these|those|also|and|but|however|which|who)\b",
+    re.IGNORECASE,
+)
+
+
+def split_into_clauses(text: str) -> list[str]:
+    text = text.strip()
+    if not text:
+        return []
+    if "```" in text:
+        return [text]
+
+    clauses: list[str] = []
+    for raw_line in text.splitlines():
+        line = re.sub(r"^\s*[-*]\s+", "", raw_line).strip()
+        if not line:
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        for p in parts:
+            s = p.strip()
+            if not s:
+                continue
+            if clauses and _CONTINUATION_START_RE.match(s):
+                clauses[-1] = f"{clauses[-1]} {s}"
+            else:
+                clauses.append(s)
+    return clauses or [text]
+
+
+def group_classified_clauses(classified: list[dict]) -> list[dict]:
+    groups: list[dict] = []
+    bucket_map: dict[tuple[str, bool], dict] = {}
+
+    for item in classified:
+        key = (item["primary_tag"], item["is_expiring"])
+        if key not in bucket_map:
+            entry = {
+                "clauses": [item["text"]],
+                "primary_tag": item["primary_tag"],
+                "group": item["group"],
+                "group_conf": item["group_conf"],
+                "folder": item["folder"],
+                "tags": list(item["tags"]),
+                "is_expiring": item["is_expiring"],
+                "exp_score": item["exp_score"],
+            }
+            bucket_map[key] = entry
+            groups.append(entry)
+        else:
+            existing = bucket_map[key]
+            existing["clauses"].append(item["text"])
+            existing["exp_score"] = max(existing["exp_score"], item["exp_score"])
+            seen = {t["tag"] for t in existing["tags"]}
+            for t in item["tags"]:
+                if t["tag"] not in seen:
+                    existing["tags"].append(t)
+                    seen.add(t["tag"])
+
+    for g in groups:
+        g["text"] = "\n".join(g["clauses"]).strip()
+    return groups
+
+
+def default_expiry_date(text: str, today: date) -> str:
+    m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+    if m:
+        try:
+            d = date.fromisoformat(m.group(1))
+            if d > today:
+                return d.isoformat()
+        except ValueError:
+            pass
+    return date(today.year + 1, today.month, min(today.day, 28)).isoformat()
+
+
+def derive_title(text: str, primary_tag: str, explicit_title: str | None) -> str:
+    if explicit_title and explicit_title.strip():
+        return explicit_title.strip()
+
+    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    first_sent = re.split(r"(?<=[.!?])\s+", first, maxsplit=1)[0].rstrip(".!?").strip()
+
+    m1 = re.match(
+        r"^(?:my\s+)?([a-zA-Z0-9_-]+)\s+(?:type|model|brand)\s+is\s+(.+)$",
+        first_sent,
+        re.IGNORECASE,
+    )
+    if m1:
+        entity, val = m1.group(1).strip(), m1.group(2).strip()
+        return f"{val.title()} {entity.title()}"
+
+    m2 = re.match(
+        r"^(?:my\s+)?(wife|husband|partner|spouse|mom|mother|dad|father|sister|brother|son|daughter|child|kid|friend)'?s\s+name(?:\s+is)?\s+([a-zA-Z0-9_-]+)",
+        first_sent,
+        re.IGNORECASE,
+    )
+    if m2:
+        rel, val = m2.group(1).strip(), m2.group(2).strip()
+        return f"{rel.title()} {val.title()}"
+
+    if primary_tag == "profile":
+        if re.search(r"\b(?:my\s+name\s+is|i\s+am\s+called)\b", first_sent, re.IGNORECASE):
+            return "Profile"
+        if re.search(r"\b(?:i\s+am|i'm|my\s+age\s+is)\s+\d{1,3}\b", first_sent, re.IGNORECASE):
+            return "Age"
+        if re.search(r"\b(?:i\s+was\s+born|my\s+birthday)\b", first_sent, re.IGNORECASE):
+            return "Birthday"
+
+    stripped = re.sub(r"^(?:my\s+|note:\s*)", "", first_sent, flags=re.IGNORECASE).strip()
+    words = [w for w in re.split(r"\s+", stripped) if w][:6]
+    if not words:
+        return f"Thought {date.today().isoformat()}"
+    return " ".join(w.capitalize() if w.islower() else w for w in words)
+
+
+def sanitize_folder(raw_folder: str | None) -> str:
+    if not raw_folder:
+        return ""
+    parts: list[str] = []
+    for seg in str(raw_folder).replace("\\", "/").split("/"):
+        seg = seg.strip().lower()
+        if not seg or seg in (".", ".."):
+            continue
+        seg = re.sub(r"[\s_]+", "-", seg)
+        seg = re.sub(r"[^a-z0-9-]", "", seg)
+        seg = re.sub(r"-{2,}", "-", seg).strip("-")
+        if seg:
+            parts.append(seg)
+    return "/".join(parts)
+
+
+def sanitize_filename_stem(raw_title: str | None) -> str:
+    title = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "", str(raw_title or "")).strip()
+    title = re.sub(r"\s+", " ", title).strip(". ")
+    if title.lower().endswith(".md"):
+        title = title[:-3].strip()
+    if not title:
+        return f"Thought {date.today().isoformat()}"
+    return title[:80].strip()
+
+
+def _sig_tokens(text: str) -> set[str]:
+    out: set[str] = set()
+    for variants in local_ai_kb._token_variants(text):
+        out.update(variants)
+    return out
+
+
+def find_local_match_and_links(
+    item_text: str,
+    title: str,
+    primary_tag: str,
+    vault_notes: list[dict],
+    force_new: bool,
+    no_links: bool,
+) -> tuple[str, dict | None, list[dict]]:
+    if not vault_notes:
+        return "create", None, []
+
+    q_toks = _sig_tokens(f"{title} {item_text}")
+    if not q_toks:
+        return "create", None, []
+
+    stem_title_l = sanitize_filename_stem(title).lower()
+    best_append: tuple[int, dict] | None = None
+    links: list[dict] = []
+    seen_stems: set[str] = set()
+
+    for n in vault_notes:
+        n_stem_toks = _sig_tokens(f"{n['stem']} {n['title']}")
+        overlap_stem = q_toks & n_stem_toks
+        same_tag = primary_tag in n["tags"] or n["rel_path"].split("/", 1)[0].lower() == primary_tag
+
+        if not force_new and same_tag:
+            if n["stem"].lower() == stem_title_l or len(overlap_stem) >= 2:
+                score = len(overlap_stem) + (5 if n["stem"].lower() == stem_title_l else 0)
+                if best_append is None or score > best_append[0]:
+                    best_append = (score, n)
+                continue
+
+        if no_links:
+            continue
+
+        if same_tag and len(overlap_stem) >= 1:
+            if n["stem"].lower() not in seen_stems:
+                seen_stems.add(n["stem"].lower())
+                links.append(
+                    {
+                        "target": n["stem"],
+                        "reason": f"Related {primary_tag} note ({', '.join(sorted(overlap_stem)[:3])})",
+                        "abs_path": n["abs_path"],
+                        "rel_path": n["rel_path"],
+                    }
+                )
+        elif not same_tag and len(overlap_stem) >= 2:
+            if n["stem"].lower() not in seen_stems:
+                seen_stems.add(n["stem"].lower())
+                links.append(
+                    {
+                        "target": n["stem"],
+                        "reason": f"Shared topic ({', '.join(sorted(overlap_stem)[:3])})",
+                        "abs_path": n["abs_path"],
+                        "rel_path": n["rel_path"],
+                    }
+                )
+
+    if best_append is not None:
+        target_note = best_append[1]
+        filtered_links = [
+            lk for lk in links if lk["target"].lower() != target_note["stem"].lower()
+        ]
+        return "append", target_note, filtered_links[:4]
+
+    return "create", None, links[:4]
+
+
+def strip_related_section(body: str) -> str:
+    rel_m = re.search(r"^##\s+Related\s*$", body, re.MULTILINE)
+    return body[: rel_m.start()].rstrip() if rel_m else body
+
+
+def find_conflict_candidates(
+    item_text: str,
+    item_tags: list[str],
+    vault_notes: list[dict],
+    item_group: str = "",
+    max_candidates: int = 2,
+) -> list[dict]:
+    if not vault_notes:
+        return []
+    q_toks = _sig_tokens(item_text)
+    if not q_toks:
+        return []
+    item_tag_set = {t.lower() for t in item_tags}
+
+    candidates: list[dict] = []
+    for n in vault_notes:
+        main_body = strip_related_section(n["body"])
+        stem_toks = _sig_tokens(f"{n['stem']} {n['title']}")
+        body_toks = _sig_tokens(main_body)
+        stem_overlap = len(q_toks & stem_toks)
+        body_overlap = len(q_toks & body_toks)
+        if stem_overlap == 0 and body_overlap == 0:
+            continue
+
+        tag_overlap = len(item_tag_set & {t.lower() for t in n["tags"]})
+        same_group = 1 if (item_group and (n.get("group") or "").lower() == item_group.lower()) else 0
+        bold_key_toks = _sig_tokens(" ".join(re.findall(r"\*\*([^*:\n]{2,40}):?\*\*", main_body)))
+        bold_key_overlap = len(q_toks & bold_key_toks)
+        score = stem_overlap * 4 + body_overlap * 2 + tag_overlap * 3 + same_group * 2 + bold_key_overlap * 3
+        if not (score >= 4 or (tag_overlap >= 1 and (body_overlap >= 1 or stem_overlap >= 1))):
+            continue
+
+        matched_lines: list[tuple[int, int, str]] = []
+        for idx, ln in enumerate(main_body.splitlines()):
+            s = ln.strip()
+            if not s or s.startswith("#") or s == "---":
+                continue
+            ln_key_toks = _sig_tokens(" ".join(re.findall(r"\*\*([^*:\n]{2,40}):?\*\*", ln)))
+            line_score = len(q_toks & _sig_tokens(ln)) + 2 * len(q_toks & ln_key_toks)
+            if line_score >= 1:
+                matched_lines.append((line_score, idx, ln))
+        matched_lines.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+        matched_lines = matched_lines[:3]
+
+        candidates.append(
+            {
+                "note": n,
+                "score": score,
+                "main_body": main_body,
+                "matched_lines": matched_lines,
+            }
+        )
+
+    candidates.sort(
+        key=lambda c: (c["score"], c["matched_lines"][0][0] if c["matched_lines"] else 0),
+        reverse=True,
+    )
+    if len(candidates) >= 2 and candidates[0]["score"] >= 8 and candidates[1]["score"] < 5:
+        return [candidates[0]]
+    return candidates[:max_candidates]
+
+
+def check_conflict_laya(
+    base_url: str,
+    decision_model: str,
+    item_text: str,
+    candidates: list[dict],
+    verbose: bool = False,
+) -> dict | None:
+    best_hit: dict | None = None
+    for cand in candidates:
+        n = cand["note"]
+        excerpt = cand["main_body"].strip()[:800]
+        state = f"Existing note ({n['title']}):\n{excerpt}\n\nNew message:\n{item_text.strip()}"
+        questions = {
+            "contradicts": {
+                "type": "noul",
+                "instructions": "Does the new message contradict, replace, or update a specific fact in the existing note?",
+            },
+            "removes": {
+                "type": "noul",
+                "instructions": "Does the new message say something in the existing note is no longer true, sold, ended, cancelled, or should be removed?",
+            },
+            "belongs": {
+                "type": "noul",
+                "instructions": "Is the new message an update or addition to the same topic as the existing note?",
+            },
+        }
+        try:
+            resp = local_ai_kb.call_systemone(base_url, decision_model, state, questions, timeout=60)
+        except local_ai_kb.SystemOneError as e:
+            print(f"Warning: Laya conflict check failed for {n['rel_path']}: {e}", file=sys.stderr)
+            continue
+
+        ans = resp.get("answers") or {}
+        c_score = float((ans.get("contradicts") or {}).get("noul") or 0.0)
+        r_score = float((ans.get("removes") or {}).get("noul") or 0.0)
+        b_score = float((ans.get("belongs") or {}).get("noul") or 0.0)
+
+        if verbose:
+            print(
+                f"[conflict] {n['rel_path']} contradicts={c_score:.2f} removes={r_score:.2f} belongs={b_score:.2f}",
+                file=sys.stderr,
+            )
+
+        if r_score >= CONFLICT_THRESHOLD and r_score >= c_score:
+            kind, conf = "remove", r_score
+        elif c_score >= CONFLICT_THRESHOLD:
+            kind, conf = "replace", c_score
+        elif b_score >= BELONGS_THRESHOLD:
+            kind, conf = "append", b_score
+        else:
+            continue
+
+        hit = {
+            "kind": kind,
+            "confidence": round(conf, 4),
+            "scores": {
+                "contradicts": round(c_score, 3),
+                "removes": round(r_score, 3),
+                "belongs": round(b_score, 3),
+            },
+            "note": n,
+            "matched_lines": cand["matched_lines"],
+        }
+        if best_hit is None or hit["confidence"] > best_hit["confidence"]:
+            best_hit = hit
+        if conf >= 0.75:
+            return best_hit
+
+    return best_hit
+
+
+def resolve_conflict_action(conflict: dict, item_text: str, opts: dict) -> dict:
+    n = conflict["note"]
+    kind = conflict["kind"]
+    conf = conflict["confidence"]
+    matched_lines = conflict["matched_lines"]
+    default_line = matched_lines[0][2] if matched_lines else ""
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
+
+    if opts["dry_run"]:
+        line_hint = f" | matched: {default_line.strip()}" if default_line else ""
+        print(
+            f"[conflict] {kind} ({conf:.2f}) in {n['rel_path']}{line_hint}",
+            file=sys.stderr,
+        )
+        if kind == "remove" and default_line:
+            return {"action": "delete", "target_note": n, "target_line": default_line, "replacement_line": ""}
+        if kind == "replace" and default_line:
+            return {
+                "action": "replace",
+                "target_note": n,
+                "target_line": default_line,
+                "replacement_line": item_text.strip(),
+            }
+        return {"action": "append", "target_note": n, "target_line": "", "replacement_line": ""}
+
+    if not interactive:
+        print(
+            f"Warning: Conflict/update detected ({kind} {conf:.2f}) in {n['rel_path']}; "
+            "safely appending dated update in non-interactive mode.",
+            file=sys.stderr,
+        )
+        return {"action": "append", "target_note": n, "target_line": "", "replacement_line": ""}
+
+    print(
+        f"\n\033[1;33mExisting note conflict/update detected\033[0m ({kind}, {conf:.2f}): {n['rel_path']}",
+        file=sys.stderr,
+    )
+    if matched_lines:
+        print("  Matched line(s):", file=sys.stderr)
+        for idx, (_, _, ln) in enumerate(matched_lines, start=1):
+            print(f"    [{idx}] {ln.strip()}", file=sys.stderr)
+    print(f"  New message: \"{item_text.strip()}\"", file=sys.stderr)
+
+    if kind == "remove" and default_line:
+        prompt = "  [d]elete matched line, [r]eplace line, [a]ppend dated update, [e]dit in $EDITOR, [n]ew note, [s]kip [d]: "
+        default_choice = "d"
+    elif kind == "replace" and default_line:
+        prompt = "  [r]eplace matched line, [a]ppend dated update, [d]elete matched line, [e]dit in $EDITOR, [n]ew note, [s]kip [r]: "
+        default_choice = "r"
+    else:
+        prompt = "  [a]ppend to note, [e]dit in $EDITOR, [n]ew note, [s]kip [a]: "
+        default_choice = "a"
+
+    choice = (input(prompt).strip().lower() or default_choice)
+    if choice == "s":
+        return {"action": "skip", "target_note": n, "target_line": "", "replacement_line": ""}
+    if choice == "n":
+        return {"action": "create", "target_note": None, "target_line": "", "replacement_line": ""}
+    if choice == "e":
+        return {"action": "edit", "target_note": n, "target_line": "", "replacement_line": ""}
+
+    if choice in ("r", "d") and default_line:
+        chosen_line = default_line
+        if len(matched_lines) > 1:
+            idx_raw = input(f"  Which line number [1-{len(matched_lines)}, default 1]: ").strip()
+            if idx_raw.isdigit():
+                idx_num = int(idx_raw)
+                if 1 <= idx_num <= len(matched_lines):
+                    chosen_line = matched_lines[idx_num - 1][2]
+        if choice == "d":
+            return {"action": "delete", "target_note": n, "target_line": chosen_line, "replacement_line": ""}
+        repl = input("  Replacement line [Enter to use new message]: ").strip() or item_text.strip()
+        return {"action": "replace", "target_note": n, "target_line": chosen_line, "replacement_line": repl}
+
+    return {"action": "append", "target_note": n, "target_line": "", "replacement_line": ""}
+
+
+def yaml_quote(val: str) -> str:
+    s = str(val)
+    needs_quote = (
+        not s
+        or s != s.strip()
+        or any(ch in s for ch in (":", "#", '"', "'", "[", "]", "{", "}", "\n"))
+        or s.lower() in ("true", "false", "null", "yes", "no", "on", "off")
+        or s.startswith(("-", "*", "&", "!", "|", ">", "%", "@", "`"))
+    )
+    if not needs_quote:
+        return s
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+    return f'"{escaped}"'
+
+
+def render_frontmatter(meta: dict) -> str:
+    lines = ["---"]
+    ordered_keys = [
+        "title",
+        "group",
+        "tags",
+        "summary",
+        "as_of",
+        "expires",
+        "expiry_reason",
+        "expiry_checked",
+        "created",
+        "updated",
+    ]
+    keys = [k for k in ordered_keys if k in meta and meta[k] not in (None, "", [])]
+    for k in meta:
+        if k not in keys and meta[k] not in (None, "", []):
+            keys.append(k)
+
+    for k in keys:
+        val = meta[k]
+        if isinstance(val, list):
+            if not val:
+                continue
+            lines.append(f"{k}: [{', '.join(yaml_quote(str(x)) for x in val)}]")
+        else:
+            lines.append(f"{k}: {yaml_quote(str(val))}")
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def merge_tag_lists(*tag_lists: list[str]) -> list[str]:
+    seen: set[str] = set()
+    merged: list[str] = []
+    for lst in tag_lists:
+        for raw in lst:
+            nt = local_ai_kb._normalize_tag(str(raw))
+            if nt and nt not in seen:
+                seen.add(nt)
+                merged.append(nt)
+    return merged
+
+
+def upsert_related_section(markdown: str, links: list[dict]) -> str:
+    if not links:
+        return markdown
+
+    existing_targets = {t.lower() for t in local_ai_kb.extract_wikilinks(markdown)}
+    new_bullets = [
+        f"- [[{lk['target']}]] — {lk['reason']}"
+        for lk in links
+        if lk["target"].lower() not in existing_targets
+    ]
+    if not new_bullets:
+        return markdown
+
+    rel_m = re.search(r"^##\s+Related\s*$", markdown, re.MULTILINE)
+    if rel_m:
+        insert_pos = rel_m.end()
+        next_sec = re.search(r"^##\s+", markdown[insert_pos:], re.MULTILINE)
+        if next_sec:
+            sec_end = insert_pos + next_sec.start()
+            before = markdown[:sec_end].rstrip()
+            after = markdown[sec_end:].lstrip("\n")
+            return f"{before}\n" + "\n".join(new_bullets) + f"\n\n{after}"
+        return markdown.rstrip() + "\n" + "\n".join(new_bullets) + "\n"
+
+    return markdown.rstrip() + "\n\n## Related\n" + "\n".join(new_bullets) + "\n"
+
+
+def build_new_note_markdown(validated: dict, group_name: str, all_tags: list[str]) -> str:
+    today = date.today().isoformat()
+    meta: dict = {
+        "title": validated["title"],
+        "tags": all_tags,
+        "summary": validated["summary"],
+        "created": today,
+        "updated": today,
+    }
+    if validated.get("as_of"):
+        meta["as_of"] = validated["as_of"]
+    if validated.get("expires"):
+        meta["expires"] = validated["expires"]
+        if validated.get("expiry_reason"):
+            meta["expiry_reason"] = validated["expiry_reason"]
+    if group_name and group_name != "unclassified":
+        meta["group"] = group_name
+
+    parts = [
+        render_frontmatter(meta),
+        "",
+        f"# {validated['title']}",
+        "",
+        validated["body"].strip(),
+    ]
+    if validated["links"]:
+        parts.append("")
+        parts.append("## Related")
+        for lk in validated["links"]:
+            parts.append(f"- [[{lk['target']}]] — {lk['reason']}")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def build_appended_note_markdown(
+    existing_raw: str,
+    validated: dict,
+    group_name: str,
+    all_tags: list[str],
+) -> str:
+    today = date.today().isoformat()
+    meta, body = local_ai_kb.parse_frontmatter(existing_raw)
+    existing_tags = local_ai_kb.extract_frontmatter_tags(existing_raw)
+    merged_tags = merge_tag_lists(existing_tags, all_tags)
+
+    if not meta.get("title"):
+        meta["title"] = validated["title"]
+    if (not meta.get("group") or meta.get("group") == "unclassified") and group_name and group_name != "unclassified":
+        meta["group"] = group_name
+    if merged_tags:
+        meta["tags"] = merged_tags
+    if not meta.get("summary") and validated["summary"]:
+        meta["summary"] = validated["summary"]
+    if validated.get("as_of"):
+        meta["as_of"] = validated["as_of"]
+    if validated.get("expires"):
+        meta["expires"] = validated["expires"]
+        if validated.get("expiry_reason"):
+            meta["expiry_reason"] = validated["expiry_reason"]
+    if not meta.get("created"):
+        meta["created"] = today
+    meta["updated"] = today
+
+    addition = f"\n\n### {today}\n\n{validated['body'].strip()}"
+    body_stripped = body.strip()
+    rel_m = re.search(r"^##\s+Related\s*$", body_stripped, re.MULTILINE)
+    if rel_m:
+        before = body_stripped[: rel_m.start()].rstrip()
+        after = body_stripped[rel_m.start() :]
+        new_body = f"{before}{addition}\n\n{after}".strip()
+    else:
+        new_body = f"{body_stripped}{addition}".strip()
+
+    full_md = f"{render_frontmatter(meta)}\n\n{new_body}\n"
+    return upsert_related_section(full_md, validated["links"])
+
+
+def build_replaced_note_markdown(
+    existing_raw: str,
+    target_line: str,
+    replacement_line: str,
+    validated: dict,
+    group_name: str,
+    all_tags: list[str],
+) -> str:
+    today = date.today().isoformat()
+    meta, body = local_ai_kb.parse_frontmatter(existing_raw)
+    existing_tags = local_ai_kb.extract_frontmatter_tags(existing_raw)
+    merged_tags = merge_tag_lists(existing_tags, all_tags)
+
+    if not meta.get("title"):
+        meta["title"] = validated["title"]
+    if (not meta.get("group") or meta.get("group") == "unclassified") and group_name and group_name != "unclassified":
+        meta["group"] = group_name
+    if merged_tags:
+        meta["tags"] = merged_tags
+    if validated.get("as_of"):
+        meta["as_of"] = validated["as_of"]
+    if validated.get("expires"):
+        meta["expires"] = validated["expires"]
+        if validated.get("expiry_reason"):
+            meta["expiry_reason"] = validated["expiry_reason"]
+    if not meta.get("created"):
+        meta["created"] = today
+    meta["updated"] = today
+
+    body_stripped = body.strip()
+    rel_m = re.search(r"^##\s+Related\s*$", body_stripped, re.MULTILINE)
+    before_rel = body_stripped[: rel_m.start()].rstrip() if rel_m else body_stripped
+    related_part = body_stripped[rel_m.start() :] if rel_m else ""
+
+    repl = replacement_line.strip()
+    if target_line.lstrip().startswith("- ") and not repl.lstrip().startswith("- "):
+        leading_ws = target_line[: len(target_line) - len(target_line.lstrip())]
+        repl = f"{leading_ws}- {repl}"
+
+    lines = before_rel.splitlines()
+    replaced = False
+    for idx, ln in enumerate(lines):
+        if ln == target_line:
+            lines[idx] = repl
+            replaced = True
+            break
+    if not replaced:
+        return build_appended_note_markdown(existing_raw, validated, group_name, all_tags)
+
+    new_before = "\n".join(lines).rstrip()
+    new_body = f"{new_before}\n\n{related_part}".strip() if related_part else new_before
+    full_md = f"{render_frontmatter(meta)}\n\n{new_body}\n"
+    return upsert_related_section(full_md, validated["links"])
+
+
+def build_deleted_line_note_markdown(
+    existing_raw: str,
+    target_line: str,
+    all_tags: list[str],
+) -> tuple[str, bool]:
+    today = date.today().isoformat()
+    meta, body = local_ai_kb.parse_frontmatter(existing_raw)
+    existing_tags = local_ai_kb.extract_frontmatter_tags(existing_raw)
+    merged_tags = merge_tag_lists(existing_tags, all_tags)
+    if merged_tags:
+        meta["tags"] = merged_tags
+    if not meta.get("created"):
+        meta["created"] = today
+    meta["updated"] = today
+
+    body_stripped = body.strip()
+    rel_m = re.search(r"^##\s+Related\s*$", body_stripped, re.MULTILINE)
+    before_rel = body_stripped[: rel_m.start()].rstrip() if rel_m else body_stripped
+    related_part = body_stripped[rel_m.start() :] if rel_m else ""
+
+    lines = before_rel.splitlines()
+    new_lines: list[str] = []
+    removed = False
+    for ln in lines:
+        if not removed and ln == target_line:
+            removed = True
+            continue
+        new_lines.append(ln)
+
+    new_before = re.sub(r"\n{3,}", "\n\n", "\n".join(new_lines)).strip()
+    non_heading = [
+        ln.strip()
+        for ln in new_before.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    is_empty_body = len(non_heading) == 0
+
+    new_body = f"{new_before}\n\n{related_part}".strip() if related_part else new_before
+    full_md = f"{render_frontmatter(meta)}\n\n{new_body}\n"
+    return full_md, is_empty_body
+
+
+def index_saved_note(
+    conn: sqlite3.Connection,
+    abs_path: str,
+    full_text: str,
+    tax_hash: str,
+    group_name: str,
+    group_conf: float,
+    laya_tags: list[dict],
+    all_tags: list[str],
+) -> None:
+    st = os.stat(abs_path)
+    ocr_ver = 1 if shutil.which("tesseract") is not None else 0
+
+    conn.execute(
+        """
+        INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr)
+        VALUES (?, ?, ?, ?, ?, 0)
+        ON CONFLICT(path) DO UPDATE SET
+            mtime_ns=excluded.mtime_ns,
+            size=excluded.size,
+            ocr_ver=excluded.ocr_ver,
+            text=excluded.text,
+            needs_ocr=0
+        """,
+        (abs_path, st.st_mtime_ns, st.st_size, ocr_ver, full_text),
+    )
+
+    score_map = {t["tag"]: float(t["score"]) for t in laya_tags}
+    merged_records = [{"tag": t, "score": score_map.get(t, 1.0)} for t in all_tags]
+    merged_records.sort(key=lambda t: t["score"], reverse=True)
+
+    conn.execute(
+        """
+        INSERT INTO file_tags (path, mtime_ns, size, taxonomy_hash, group_name, group_conf, tags_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET
+            mtime_ns=excluded.mtime_ns,
+            size=excluded.size,
+            taxonomy_hash=excluded.taxonomy_hash,
+            group_name=excluded.group_name,
+            group_conf=excluded.group_conf,
+            tags_json=excluded.tags_json
+        """,
+        (
+            abs_path,
+            st.st_mtime_ns,
+            st.st_size,
+            tax_hash,
+            group_name,
+            round(group_conf, 4),
+            json.dumps(merged_records),
+        ),
+    )
+    xattr_vals = ([f"group:{group_name}"] if group_name != "unclassified" else []) + all_tags
+    local_ai_kb.write_xattr_tags(abs_path, xattr_vals)
+
+
+def refresh_backlinked_cache(conn: sqlite3.Connection, abs_path: str, new_text: str) -> None:
+    st = os.stat(abs_path)
+    ocr_ver = 1 if shutil.which("tesseract") is not None else 0
+    conn.execute(
+        """
+        INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr)
+        VALUES (?, ?, ?, ?, ?, 0)
+        ON CONFLICT(path) DO UPDATE SET
+            mtime_ns=excluded.mtime_ns,
+            size=excluded.size,
+            ocr_ver=excluded.ocr_ver,
+            text=excluded.text,
+            needs_ocr=0
+        """,
+        (abs_path, st.st_mtime_ns, st.st_size, ocr_ver, new_text),
+    )
+    conn.execute(
+        "UPDATE file_tags SET mtime_ns = ?, size = ? WHERE path = ?",
+        (st.st_mtime_ns, st.st_size, abs_path),
+    )
+
+
+def chat_json(base_url: str, model_id: str, system_prompt: str, user_prompt: str, max_tokens: int = 900) -> str:
+    payload = {
+        "model": model_id,
+        "stream": False,
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace").strip()
+        print(f"Error: HTTP {e.code} from llama.cpp server: {body}", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        print(f"Error: request to llama.cpp server failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+
+
+def extract_first_json_object(raw: str) -> dict | None:
+    cleaned = raw.strip()
+    fence = re.match(r"^```(?:json)?\s*\n(.*?)\n```$", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence:
+        cleaned = fence.group(1).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+
+    start = cleaned.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(cleaned)):
+        ch = cleaned[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = cleaned[start : idx + 1]
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    return None
+    return None
+
+
+def polish_with_qwen(base_url: str, model_id: str, raw_text: str, folder_hint: str) -> tuple[str, str, str]:
+    system_prompt = (
+        "You polish a personal Obsidian note.\n"
+        'Return ONLY a JSON object: {"title": "<2-5 word Title Case>", "summary": "<1 concise sentence>", '
+        '"body": "<clean Markdown preserving every exact fact, spelling, name, and date>"}.'
+    )
+    user_prompt = f"Folder: {folder_hint}\nText:\n{raw_text}"
+    raw_resp = chat_json(base_url, model_id, system_prompt, user_prompt, max_tokens=450)
+    parsed = extract_first_json_object(raw_resp) or {}
+    title = str(parsed.get("title") or "").strip()
+    summary = str(parsed.get("summary") or "").strip()
+    body = str(parsed.get("body") or raw_text).strip()
+    return title, summary, body
+
+
+def update_note_frontmatter(raw_text: str, updates: dict) -> str:
+    meta, body = local_ai_kb.parse_frontmatter(raw_text)
+    for k, v in updates.items():
+        if v not in (None, ""):
+            meta[k] = v
+    body_clean = body.lstrip("\n")
+    return f"{render_frontmatter(meta)}\n\n{body_clean}"
+
+
+def run_list_mode(vault_dir: str) -> None:
+    _, notes = scan_vault(vault_dir)
+    if not notes:
+        print(f"No Markdown notes found in {vault_dir}.")
+        return
+    use_color = sys.stdout.isatty()
+    for n in notes:
+        grp = f"[{n['group']}]" if n["group"] else "[untagged]"
+        grp_str = f"\033[1;34m{grp}\033[0m" if use_color else grp
+        tags_str = ", ".join(n["tags"]) if n["tags"] else "-"
+        links_str = ", ".join(f"[[{lk}]]" for lk in n["links"]) if n["links"] else "-"
+        exp_str = f"  (expires: {n['expires']})" if n.get("expires") else ""
+        print(f"{n['rel_path']}  {grp_str}  tags: {tags_str}  links: {links_str}{exp_str}")
+
+
+def run_link_mode(opts: dict) -> None:
+    vault_dir = opts["vault"]
+    _, notes = scan_vault(vault_dir)
+    if len(notes) < 2:
+        print("Need at least 2 notes in the vault to discover links.")
+        return
+
+    targets = notes
+    if opts["link_target"]:
+        needle = opts["link_target"].strip().lstrip("/\\").lower()
+        targets = [
+            n
+            for n in notes
+            if n["rel_path"].lower() == needle or n["stem"].lower() == os.path.splitext(os.path.basename(needle))[0]
+        ]
+        if not targets:
+            print(f"Error: note not found in vault: {opts['link_target']}", file=sys.stderr)
+            sys.exit(1)
+
+    base_url, models = local_ai_kb.ensure_server()
+    text_model, model_info = local_ai_kb.pick_best_text_model(models, opts["model"])
+    status_val = ((model_info or {}).get("status") or {}).get("value")
+    if model_info is not None and status_val != "loaded":
+        print(f"(loading {text_model}...)", file=sys.stderr, flush=True)
+
+    stem_map = {n["stem"].lower(): n for n in notes}
+    system_prompt = (
+        "You find genuine semantic connections between Obsidian notes.\n"
+        'Return ONLY a JSON object: {"links": [{"target": "<stem>", "reason": "<3-8 word reason>"}]}.\n'
+        "Include ONLY notes that share a concrete topic, entity, or concept with the source note. "
+        'Return {"links": []} if there are no genuine connections.'
+    )
+
+    conn = None if opts["dry_run"] else local_ai_kb.open_index_db(readonly=False)
+    updates = 0
+    try:
+        for src in targets:
+            others = [n for n in notes if n["stem"].lower() != src["stem"].lower()][:40]
+            cat_str = "\n".join(
+                f"- stem: {n['stem']} | tags: {', '.join(n['tags']) or '-'} | summary: {n['summary']}"
+                for n in others
+            )
+            user_prompt = (
+                f"Source note ({src['rel_path']}):\n{src['raw'][:1200]}\n\n"
+                f"Candidate notes:\n{cat_str}"
+            )
+            raw_resp = chat_json(base_url, text_model, system_prompt, user_prompt, max_tokens=400)
+            parsed = extract_first_json_object(raw_resp) or {}
+            raw_links = parsed.get("links") or []
+            if not isinstance(raw_links, list):
+                continue
+
+            valid: list[dict] = []
+            for item in raw_links:
+                if not isinstance(item, dict):
+                    continue
+                t_stem = os.path.splitext(os.path.basename(str(item.get("target") or "").strip()))[0].lower()
+                if not t_stem or t_stem == src["stem"].lower():
+                    continue
+                dest = stem_map.get(t_stem)
+                if not dest:
+                    continue
+                valid.append(
+                    {
+                        "target": dest["stem"],
+                        "reason": str(item.get("reason") or "Related note").strip(),
+                        "abs_path": dest["abs_path"],
+                        "rel_path": dest["rel_path"],
+                    }
+                )
+            if not valid:
+                continue
+
+            new_src_text = upsert_related_section(src["raw"], valid)
+            if new_src_text != src["raw"]:
+                updates += 1
+                print(f"Link {src['rel_path']} -> {', '.join('[[' + v['target'] + ']]' for v in valid)}")
+                if not opts["dry_run"]:
+                    with open(src["abs_path"], "w", encoding="utf-8") as f:
+                        f.write(new_src_text)
+                    src["raw"] = new_src_text
+                    if conn is not None:
+                        refresh_backlinked_cache(conn, src["abs_path"], new_src_text)
+
+            if not opts["no_backlinks"]:
+                for v in valid:
+                    dest = stem_map[v["target"].lower()]
+                    back_entry = [{"target": src["stem"], "reason": v["reason"]}]
+                    new_dest_text = upsert_related_section(dest["raw"], back_entry)
+                    if new_dest_text != dest["raw"]:
+                        updates += 1
+                        print(f"Backlink {dest['rel_path']} -> [[{src['stem']}]]")
+                        if not opts["dry_run"]:
+                            with open(dest["abs_path"], "w", encoding="utf-8") as f:
+                                f.write(new_dest_text)
+                            dest["raw"] = new_dest_text
+                            if conn is not None:
+                                refresh_backlinked_cache(conn, dest["abs_path"], new_dest_text)
+
+        if conn is not None:
+            conn.commit()
+    finally:
+        if conn is not None:
+            conn.close()
+
+    if updates == 0:
+        print("No new genuine links discovered.")
+
+
+def run_check_expiry_mode(opts: dict) -> None:
+    vault_dir = opts["vault"]
+    _, notes = scan_vault(vault_dir)
+    if not notes:
+        print(f"No Markdown notes found in {vault_dir}.")
+        return
+
+    today = date.today()
+    today_str = today.isoformat()
+    use_color = sys.stdout.isatty()
+
+    needs_ai: list[dict] = []
+    tracked_ok = 0
+    flagged = 0
+
+    for n in notes:
+        exp_str = n.get("expires") or ""
+        if exp_str:
+            try:
+                exp_date = date.fromisoformat(exp_str)
+                days_left = (exp_date - today).days
+                reason = n.get("expiry_reason") or n.get("summary") or ""
+                if days_left < 0:
+                    tag = f"[EXPIRED {exp_str}]"
+                    tag_c = f"\033[1;31m{tag}\033[0m" if use_color else tag
+                    print(f"{tag_c} {n['rel_path']} — {reason}")
+                    flagged += 1
+                elif days_left <= 30:
+                    tag = f"[EXPIRING SOON {exp_str}]"
+                    tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+                    print(f"{tag_c} {n['rel_path']} — {reason}")
+                    flagged += 1
+                else:
+                    tracked_ok += 1
+                    if opts["verbose"]:
+                        print(f"[TRACKED {exp_str}] {n['rel_path']} — {reason}")
+                continue
+            except ValueError:
+                pass
+
+        if not opts["fast"] and not n.get("expiry_checked"):
+            needs_ai.append(n)
+
+    if needs_ai:
+        base_url, models = local_ai_kb.ensure_server()
+        dec_model, dec_info = local_ai_kb.pick_decision_model(models, opts["decision_model"])
+        dec_status = ((dec_info or {}).get("status") or {}).get("value")
+        if dec_info is not None and dec_status != "loaded":
+            print(f"(loading {dec_model}...)", file=sys.stderr, flush=True)
+
+        conn = local_ai_kb.open_index_db(readonly=False) if (opts["write"] and not opts["dry_run"]) else None
+        try:
+            for n in needs_ai:
+                note_text = n["body"].strip() or n["raw"].strip()
+                norm = local_ai_kb.normalize_for_decision(note_text, filename="", max_chars=1400)
+                if len(norm) < 4:
+                    continue
+                try:
+                    resp = local_ai_kb.call_systemone(
+                        base_url,
+                        dec_model,
+                        norm,
+                        {"expiring": {"type": "noul", "instructions": EXPIRING_QUESTION}},
+                    )
+                    exp_score = float(((resp.get("answers") or {}).get("expiring") or {}).get("noul") or 0.0)
+                except local_ai_kb.SystemOneError as e:
+                    print(f"Warning: {n['rel_path']} failed: {e}", file=sys.stderr)
+                    continue
+
+                if exp_score >= EXPIRY_THRESHOLD:
+                    flagged += 1
+                    note_date_str = n.get("updated") or n.get("created") or date.fromtimestamp(n["mtime"]).isoformat()
+                    try:
+                        base_d = date.fromisoformat(note_date_str)
+                    except ValueError:
+                        base_d = today
+                    est_exp = default_expiry_date(note_text, base_d)
+                    reason = "Detected time-sensitive fact; review or replace with a durable date."
+                    tag = f"[TIME-SENSITIVE {exp_score:.2f}]"
+                    tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+                    print(f"{tag_c} {n['rel_path']} (review by {est_exp}) — {n['summary'] or reason}")
+
+                    if opts["write"] and not opts["dry_run"]:
+                        new_text = update_note_frontmatter(
+                            n["raw"],
+                            {"expires": est_exp, "expiry_reason": reason},
+                        )
+                        with open(n["abs_path"], "w", encoding="utf-8") as f:
+                            f.write(new_text)
+                        if conn is not None:
+                            refresh_backlinked_cache(conn, n["abs_path"], new_text)
+                else:
+                    if opts["verbose"]:
+                        print(f"[DURABLE {exp_score:.2f}] {n['rel_path']}")
+                    if opts["write"] and not opts["dry_run"]:
+                        new_text = update_note_frontmatter(n["raw"], {"expiry_checked": today_str})
+                        with open(n["abs_path"], "w", encoding="utf-8") as f:
+                            f.write(new_text)
+                        if conn is not None:
+                            refresh_backlinked_cache(conn, n["abs_path"], new_text)
+
+            if conn is not None:
+                conn.commit()
+        finally:
+            if conn is not None:
+                conn.close()
+
+    if flagged == 0:
+        print(f"All checked notes look up to date ({tracked_ok} tracked with future expiry).")
+
+
+def handle_expiring_item(
+    item: dict,
+    opts: dict,
+    base_url: str,
+    dec_model: str,
+    today: date,
+    taxonomy: tuple[dict[str, str], dict[str, str], dict[str, str]] | None = None,
+) -> dict | None:
+    today_str = today.isoformat()
+    if not item["is_expiring"]:
+        item["as_of"] = ""
+        item["expires"] = ""
+        item["expiry_reason"] = ""
+        return item
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
+    if interactive:
+        print(
+            f"\n\033[1;33mTime-sensitive fact detected\033[0m (confidence {item['exp_score']:.2f}): "
+            f"\"{item['text']}\"",
+            file=sys.stderr,
+        )
+        choice = input(
+            f"  [r]ewrite to durable fact, [d]ate-stamp (as of {today_str}), [s]kip [d]: "
+        ).strip().lower()
+        if choice == "s":
+            return None
+        if choice == "r":
+            rewritten = input("  Enter durable replacement: ").strip()
+            if rewritten:
+                re_cls = classify_clause_laya(base_url, dec_model, rewritten, taxonomy=taxonomy)
+                re_cls["as_of"] = ""
+                if re_cls["is_expiring"]:
+                    re_cls["expires"] = default_expiry_date(rewritten, today)
+                    re_cls["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
+                    re_cls["as_of"] = today_str
+                else:
+                    re_cls["expires"] = ""
+                    re_cls["expiry_reason"] = ""
+                return re_cls
+
+    exp_date = default_expiry_date(item["text"], today)
+    if f"(as of {today_str})" not in item["text"]:
+        item["text"] = f"{item['text'].rstrip()} (as of {today_str})"
+    item["as_of"] = today_str
+    item["expires"] = exp_date
+    item["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
+    return item
+
+
+def main() -> None:
+    try:
+        opts = parse_args(sys.argv[1:])
+        vault_dir = opts["vault"]
+
+        if opts["list_mode"]:
+            run_list_mode(vault_dir)
+            return
+        if opts["link_mode"]:
+            run_link_mode(opts)
+            return
+        if opts["check_expiry_mode"]:
+            run_check_expiry_mode(opts)
+            return
+
+        _, all_notes = scan_vault(vault_dir)
+        tax_groups, tax_tags, tax_tag_groups, tax_hash = local_ai_kb.load_tag_taxonomy()
+        taxonomy = (tax_groups, tax_tags, tax_tag_groups)
+
+        base_url, models = local_ai_kb.ensure_server()
+        dec_model, dec_info = local_ai_kb.pick_decision_model(models, opts["decision_model"])
+        dec_status = ((dec_info or {}).get("status") or {}).get("value")
+        if dec_info is not None and dec_status != "loaded":
+            print(f"(loading {dec_model}...)", file=sys.stderr, flush=True)
+
+        text_model = ""
+        if opts["llm"]:
+            text_model, tm_info = local_ai_kb.pick_best_text_model(models, opts["model"])
+            tm_status = ((tm_info or {}).get("status") or {}).get("value")
+            if tm_info is not None and tm_status != "loaded":
+                print(f"(loading {text_model}...)", file=sys.stderr, flush=True)
+
+        if opts["no_split"] or opts["append"]:
+            clauses = [opts["thought"]]
+        else:
+            clauses = split_into_clauses(opts["thought"])
+
+        classified = []
+        for cl in clauses:
+            res = classify_clause_laya(base_url, dec_model, cl, taxonomy=taxonomy)
+            if opts["verbose"]:
+                print(
+                    f"[laya] '{cl[:50]}' -> {res['primary_tag']} ({res['group']}, exp={res['exp_score']}) {res['raw_scores']}",
+                    file=sys.stderr,
+                )
+            classified.append(res)
+
+        if opts["no_split"] or opts["append"]:
+            grouped_items = [
+                {
+                    "text": opts["thought"].strip(),
+                    "primary_tag": classified[0]["primary_tag"],
+                    "group": classified[0]["group"],
+                    "group_conf": classified[0]["group_conf"],
+                    "folder": classified[0]["folder"],
+                    "tags": classified[0]["tags"],
+                    "is_expiring": any(c["is_expiring"] for c in classified),
+                    "exp_score": max(c["exp_score"] for c in classified),
+                }
+            ]
+        else:
+            grouped_items = group_classified_clauses(classified)
+
+        today = date.today()
+        conn = None if (opts["no_aitag"] or opts["dry_run"]) else local_ai_kb.open_index_db(readonly=False)
+        last_saved_abs: str | None = None
+
+        try:
+            for item in grouped_items:
+                processed = handle_expiring_item(item, opts, base_url, dec_model, today, taxonomy=taxonomy)
+                if processed is None:
+                    print("Skipped.")
+                    continue
+
+                folder = sanitize_folder(opts["folder"] if opts["folder"] is not None else processed["folder"])
+                title = derive_title(processed["text"], processed["primary_tag"], opts["title"])
+                body = processed["text"]
+                summary = re.sub(r"\s+", " ", processed["text"]).strip()[:140]
+
+                if opts["llm"] and text_model:
+                    q_title, q_summary, q_body = polish_with_qwen(base_url, text_model, processed["text"], folder)
+                    if q_title and not opts["title"]:
+                        title = q_title
+                    if q_summary:
+                        summary = q_summary
+                    if q_body:
+                        body = q_body
+
+                target_line = ""
+                replacement_line = ""
+                if opts["append"]:
+                    needle = opts["append"].strip().lstrip("/\\").lower()
+                    matched = next(
+                        (
+                            n
+                            for n in all_notes
+                            if n["rel_path"].lower() == needle
+                            or n["stem"].lower() == os.path.splitext(os.path.basename(needle))[0]
+                        ),
+                        None,
+                    )
+                    if not matched:
+                        print(f"Error: --append target not found in vault: {opts['append']}", file=sys.stderr)
+                        sys.exit(1)
+                    action, target_note, links = "append", matched, []
+                else:
+                    conflict_decision = None
+                    if not opts["force_new"] and not opts["no_conflict_check"] and all_notes:
+                        candidates = find_conflict_candidates(
+                            processed["text"],
+                            [t["tag"] for t in processed["tags"]],
+                            all_notes,
+                            item_group=processed["group"],
+                        )
+                        if candidates:
+                            conflict = check_conflict_laya(
+                                base_url, dec_model, processed["text"], candidates, verbose=opts["verbose"]
+                            )
+                            if conflict:
+                                conflict_decision = resolve_conflict_action(conflict, processed["text"], opts)
+
+                    if conflict_decision is not None:
+                        c_act = conflict_decision["action"]
+                        if c_act == "skip":
+                            print("Skipped.")
+                            continue
+                        if c_act == "edit" and conflict_decision["target_note"] is not None:
+                            edit_note = conflict_decision["target_note"]
+                            editor = os.environ.get("EDITOR") or "nvim"
+                            subprocess.run([editor, edit_note["abs_path"]], check=False)
+                            if os.path.isfile(edit_note["abs_path"]):
+                                with open(edit_note["abs_path"], "r", encoding="utf-8", errors="replace") as f:
+                                    edited_raw = f.read()
+                                if conn is not None:
+                                    refresh_backlinked_cache(conn, edit_note["abs_path"], edited_raw)
+                                    conn.commit()
+                                last_saved_abs = edit_note["abs_path"]
+                            continue
+                        if c_act in ("replace", "delete", "append") and conflict_decision["target_note"] is not None:
+                            action = c_act
+                            target_note = conflict_decision["target_note"]
+                            target_line = conflict_decision["target_line"]
+                            replacement_line = conflict_decision["replacement_line"]
+                            links = []
+                        else:
+                            action, target_note, links = find_local_match_and_links(
+                                processed["text"],
+                                title,
+                                processed["primary_tag"],
+                                all_notes,
+                                True,
+                                opts["no_links"],
+                            )
+                    else:
+                        action, target_note, links = find_local_match_and_links(
+                            processed["text"],
+                            title,
+                            processed["primary_tag"],
+                            all_notes,
+                            opts["force_new"],
+                            opts["no_links"],
+                        )
+
+                if action in ("append", "replace", "delete") and target_note is not None:
+                    rel_path = target_note["rel_path"]
+                    abs_path = target_note["abs_path"]
+                    stem = target_note["stem"]
+                else:
+                    stem = sanitize_filename_stem(title)
+                    rel_path = os.path.join(folder, f"{stem}.md") if folder else f"{stem}.md"
+                    abs_path = os.path.join(vault_dir, rel_path)
+                    if os.path.exists(abs_path):
+                        if opts["force_new"]:
+                            idx = 2
+                            while True:
+                                cand_stem = f"{stem}-{idx}"
+                                cand_rel = os.path.join(folder, f"{cand_stem}.md") if folder else f"{cand_stem}.md"
+                                cand_abs = os.path.join(vault_dir, cand_rel)
+                                if not os.path.exists(cand_abs):
+                                    stem, rel_path, abs_path = cand_stem, cand_rel, cand_abs
+                                    break
+                                idx += 1
+                        else:
+                            action = "append"
+
+                validated = {
+                    "action": action,
+                    "folder": folder,
+                    "rel_path": rel_path,
+                    "abs_path": abs_path,
+                    "stem": stem,
+                    "title": title,
+                    "summary": summary,
+                    "body": body,
+                    "links": links,
+                    "as_of": processed.get("as_of", ""),
+                    "expires": processed.get("expires", ""),
+                    "expiry_reason": processed.get("expiry_reason", ""),
+                }
+
+                laya_tags = processed["tags"]
+                all_tags = merge_tag_lists([t["tag"] for t in laya_tags], opts["extra_tags"])
+
+                if action == "replace" and os.path.isfile(abs_path):
+                    with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+                        existing_raw = f.read()
+                    final_md = build_replaced_note_markdown(
+                        existing_raw, target_line, replacement_line, validated, processed["group"], all_tags
+                    )
+                    final_tags = local_ai_kb.extract_frontmatter_tags(final_md) or all_tags
+                    final_meta, _ = local_ai_kb.parse_frontmatter(final_md)
+                    final_group = str(final_meta.get("group") or processed["group"])
+                elif action == "delete" and os.path.isfile(abs_path):
+                    with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+                        existing_raw = f.read()
+                    final_md, is_empty_body = build_deleted_line_note_markdown(existing_raw, target_line, all_tags)
+                    final_tags = local_ai_kb.extract_frontmatter_tags(final_md) or all_tags
+                    final_meta, _ = local_ai_kb.parse_frontmatter(final_md)
+                    final_group = str(final_meta.get("group") or processed["group"])
+                    if is_empty_body:
+                        print(f"Note: {rel_path} has no remaining body lines after removal.", file=sys.stderr)
+                elif action == "append" and os.path.isfile(abs_path):
+                    with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+                        existing_raw = f.read()
+                    final_md = build_appended_note_markdown(existing_raw, validated, processed["group"], all_tags)
+                    final_tags = local_ai_kb.extract_frontmatter_tags(final_md) or all_tags
+                    final_meta, _ = local_ai_kb.parse_frontmatter(final_md)
+                    final_group = str(final_meta.get("group") or processed["group"])
+                else:
+                    final_md = build_new_note_markdown(validated, processed["group"], all_tags)
+                    final_tags = all_tags
+                    final_group = processed["group"]
+
+                if opts["dry_run"]:
+                    verb = {
+                        "append": "Would append",
+                        "replace": "Would update",
+                        "delete": "Would remove line from",
+                    }.get(action, "Would create")
+                else:
+                    verb = {
+                        "append": "Appended",
+                        "replace": "Updated",
+                        "delete": "Removed line from",
+                    }.get(action, "Created")
+                links_str = ", ".join(f"[[{lk['target']}]]" for lk in links) if links else "none"
+                tags_str = ", ".join(final_tags) if final_tags else "none"
+                print(f"{verb}: {rel_path}  [{final_group}]  tags: {tags_str}  links: {links_str}")
+                if validated["expires"]:
+                    print(f"Time-sensitive (review by {validated['expires']}): {validated['expiry_reason']}")
+
+                if opts["dry_run"]:
+                    print("\n--- Preview ---")
+                    print(final_md, end="")
+                    continue
+
+                os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+                with open(abs_path, "w", encoding="utf-8") as f:
+                    f.write(final_md)
+                last_saved_abs = abs_path
+
+                backlinked_paths: list[tuple[str, str]] = []
+                if links and not opts["no_backlinks"]:
+                    for lk in links:
+                        try:
+                            with open(lk["abs_path"], "r", encoding="utf-8", errors="replace") as f:
+                                orig = f.read()
+                        except OSError:
+                            continue
+                        updated = upsert_related_section(
+                            orig, [{"target": stem, "reason": lk["reason"]}]
+                        )
+                        if updated != orig:
+                            with open(lk["abs_path"], "w", encoding="utf-8") as f:
+                                f.write(updated)
+                            backlinked_paths.append((lk["abs_path"], updated))
+                            print(f"Backlink: {lk['rel_path']} -> [[{stem}]]")
+
+                if conn is not None:
+                    index_saved_note(
+                        conn,
+                        abs_path,
+                        final_md,
+                        tax_hash,
+                        final_group,
+                        processed["group_conf"],
+                        laya_tags,
+                        final_tags,
+                    )
+                    for b_abs, b_text in backlinked_paths:
+                        refresh_backlinked_cache(conn, b_abs, b_text)
+                    conn.commit()
+
+                note_entry = {
+                    "rel_path": rel_path,
+                    "abs_path": abs_path,
+                    "stem": stem,
+                    "title": title,
+                    "group": final_group,
+                    "tags": final_tags,
+                    "summary": summary,
+                    "body": body,
+                    "raw": final_md,
+                }
+                all_notes = [n for n in all_notes if n["abs_path"] != abs_path] + [note_entry]
+
+        finally:
+            if conn is not None:
+                conn.close()
+
+        if opts["edit"] and last_saved_abs and not opts["dry_run"]:
+            editor = os.environ.get("EDITOR") or "nvim"
+            subprocess.run([editor, last_saved_abs], check=False)
+
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
