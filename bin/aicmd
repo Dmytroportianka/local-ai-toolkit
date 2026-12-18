@@ -14,18 +14,27 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import local_ai_kb
 
 RISKY_PATTERNS = (
-    re.compile(r"\brm\s+.*(-[a-zA-Z]*[rf]|--recursive|--force)", re.IGNORECASE),
-    re.compile(r"\bxargs\b.*\brm\b", re.IGNORECASE),
-    re.compile(r"\b(mkfs(\.\w+)?|fdisk|parted|wipefs|shred)\b"),
-    re.compile(r"\bdd\s+.*\b(if|of)="),
-    re.compile(r">\s*/dev/(sd|nvme|vd|hd|loop|disk)"),
-    re.compile(r"\b(chmod|chown)\s+.*(-R|--recursive)"),
-    re.compile(r"\bsudo\b"),
-    re.compile(r"\|\s*(ba|z|fi|da)?sh\b"),
-    re.compile(r"\bgit\s+(push\s+.*(-f|--force)|reset\s+--hard|clean\s+-[a-zA-Z]*f)"),
-    re.compile(r"\bdocker\s+(system\s+prune|rm\s+.*-f|volume\s+rm)\b"),
-    re.compile(r"\b(kill\s+-9|killall|pkill\s+-9|shutdown|reboot|poweroff)\b"),
-    re.compile(r":\(\)\s*\{|\beval\b"),
+    ("recursive/force rm", re.compile(r"\brm\s+.*(-[a-zA-Z]*[rf]|--recursive|--force)", re.IGNORECASE)),
+    ("xargs rm", re.compile(r"\bxargs\b.*\brm\b", re.IGNORECASE)),
+    ("find delete/rm", re.compile(r"\bfind\b.*(\s-delete\b|\s-exec\b.*\brm\b)", re.IGNORECASE)),
+    ("disk/partition tool", re.compile(r"\b(mkfs(\.\w+)?|fdisk|parted|wipefs|shred)\b")),
+    ("raw dd", re.compile(r"\bdd\s+.*\b(if|of)=")),
+    ("device/etc redirect", re.compile(r">\s*(/dev/(sd|nvme|vd|hd|loop|disk)|/etc/)")),
+    ("recursive/open permissions", re.compile(r"\b(chmod|chown)\s+.*(-R|--recursive)|\bchmod\s+(777|000)\b")),
+    ("privilege escalation", re.compile(r"\b(sudo|su|doas|pkexec)\b")),
+    (
+        "piped/subshell execution",
+        re.compile(
+            r"(\|\s*(ba|z|fi|da)?sh\b|\|\s*(sudo|python3?|perl|ruby|node)\b|\b(ba|z|fi|da)?sh\s+-c\b|<\(\s*(curl|wget)\b)"
+        ),
+    ),
+    ("destructive git", re.compile(r"\bgit\s+(push\s+.*(-f|--force)|reset\s+--hard|clean\s+-[a-zA-Z]*f)")),
+    ("destructive docker", re.compile(r"\bdocker\s+(system\s+prune|rm\s+.*-f|volume\s+rm)\b")),
+    (
+        "process/power/service disruption",
+        re.compile(r"\b(kill\s+-9|killall|pkill\s+-9|shutdown|reboot|poweroff|systemctl\s+(stop|disable|mask|reboot|poweroff))\b"),
+    ),
+    ("fork-bomb/eval/truncate", re.compile(r":\(\)\s*\{|\beval\b|\btruncate\b")),
 )
 
 
@@ -34,7 +43,9 @@ def usage(file=sys.stdout) -> None:
         "Usage: aicmd [-p|--print] [--no-kb] [-m|--model MODEL] [--] <description...>\n"
         "\n"
         "Generate a shell command from natural language using the local llama.cpp server\n"
-        "and prompt before running. Reads ~/.config/ai-knowledge/ for internal tools & conventions.\n"
+        "and prompt before running. Never auto-executes: prints only with -p/--print or\n"
+        "non-TTY stdin/stdout, requires [r]un (and typing 'RUN' for risky commands),\n"
+        "and rejects control/escape characters. Reads ~/.config/ai-knowledge/ for tools.\n"
         "\n"
         "Options:\n"
         "  -p, --print         Print command only (do not prompt or execute)\n"
@@ -100,7 +111,7 @@ def clean_command(raw: str) -> str:
     if len(text) >= 2 and text.startswith("`") and text.endswith("`"):
         text = text[1:-1].strip()
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
     if not lines:
         return ""
     cmd = lines[0]
@@ -155,7 +166,7 @@ def generate_command(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with local_ai_kb.urlopen_local(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace").strip()
@@ -191,7 +202,7 @@ def explain_command(base_url: str, model_id: str, cmd: str) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with local_ai_kb.urlopen_local(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
@@ -217,8 +228,19 @@ def edit_command(initial: str) -> str:
         return input("Enter command: ").strip()
 
 
+def has_unsafe_control_chars(cmd: str) -> bool:
+    return any(
+        ch in ("\x1b", "\r", "\n", "\x00", "\x7f") or (ord(ch) < 32 and ch != "\t")
+        for ch in cmd
+    )
+
+
+def risk_reasons(cmd: str) -> list[str]:
+    return [reason for reason, pat in RISKY_PATTERNS if pat.search(cmd)]
+
+
 def is_risky(cmd: str) -> bool:
-    return any(p.search(cmd) for p in RISKY_PATTERNS)
+    return bool(risk_reasons(cmd))
 
 
 def main() -> None:
@@ -232,10 +254,15 @@ def main() -> None:
             print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
 
         shell_path = os.environ.get("SHELL") or "/bin/sh"
+        if not (os.path.isfile(shell_path) and os.access(shell_path, os.X_OK)):
+            shell_path = "/bin/sh"
         shell_name = os.path.basename(shell_path)
         cmd = generate_command(base_url, model_id, shell_name, os.getcwd(), desc, use_kb)
         if not cmd:
             print("Error: model returned an empty command", file=sys.stderr)
+            sys.exit(1)
+        if has_unsafe_control_chars(cmd):
+            print(f"Error: model returned unsafe control characters: {cmd!r}", file=sys.stderr)
             sys.exit(1)
 
         if print_only or not sys.stdout.isatty() or not sys.stdin.isatty():
@@ -244,14 +271,20 @@ def main() -> None:
 
         while True:
             print(f"\033[1;36m{cmd}\033[0m")
-            if is_risky(cmd):
+            reasons = risk_reasons(cmd)
+            if reasons:
                 print(
-                    "\033[33mWarning: potentially destructive command — review carefully.\033[0m",
+                    f"\033[33mWarning: potentially destructive command ({', '.join(reasons)}) — review carefully.\033[0m",
                     file=sys.stderr,
                 )
 
             choice = input("[r]un / [c]opy / [e]dit / [?]explain / [a]refine / [N]o: ").strip().lower()
-            if choice in ("r", "y", "yes"):
+            if choice in ("r", "run"):
+                if reasons:
+                    confirm = input("Type 'RUN' to execute this risky command: ").strip()
+                    if confirm != "RUN":
+                        print("Aborted.", file=sys.stderr)
+                        continue
                 res = subprocess.run([shell_path, "-c", cmd], check=False)
                 sys.exit(res.returncode)
             elif choice == "c":
@@ -264,7 +297,10 @@ def main() -> None:
             elif choice == "e":
                 edited = edit_command(cmd)
                 if edited:
-                    cmd = edited
+                    if has_unsafe_control_chars(edited):
+                        print("Error: edited command contains unsafe control characters; discarded.", file=sys.stderr)
+                    else:
+                        cmd = edited
                 continue
             elif choice == "?":
                 print(explain_command(base_url, model_id, cmd), file=sys.stderr)
@@ -274,12 +310,18 @@ def main() -> None:
                     refined_desc = f"{desc}\nPrevious command: {cmd}\nUser refinement: {feedback}"
                     updated = generate_command(base_url, model_id, shell_name, os.getcwd(), refined_desc, use_kb)
                     if updated:
-                        cmd = updated
+                        if has_unsafe_control_chars(updated):
+                            print("Error: refined command contains unsafe control characters; discarded.", file=sys.stderr)
+                        else:
+                            cmd = updated
             else:
                 return
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)
+    except EOFError:
+        print(file=sys.stderr)
+        return
 
 
 if __name__ == "__main__":

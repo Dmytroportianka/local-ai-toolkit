@@ -1,10 +1,14 @@
 """Unit tests for lib/local_ai_kb.py."""
 
+import http.server
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+from unittest import mock
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -52,6 +56,78 @@ class TestLoopbackValidation(unittest.TestCase):
                     local_ai_kb.read_service_base_url(allow_remote=False)
             finally:
                 local_ai_kb.SERVICE_JSON = orig
+
+    def test_validate_service_args_dangling_host_and_env(self) -> None:
+        with self.assertRaises(ValueError):
+            local_ai_kb.validate_service_args(["--host"], allow_remote=False)
+        with mock.patch.dict(os.environ, {"LLAMA_ARG_HOST": "0.0.0.0"}):
+            with self.assertRaises(ValueError):
+                local_ai_kb.validate_service_args(["--threads", "4"], allow_remote=False)
+
+    def test_urlopen_local_blocks_remote_schemes_proxies_and_redirects(self) -> None:
+        for bad_url in (
+            "http://192.168.1.10:9931/v1/models",
+            "http://example.com/v1/models",
+            "https://127.0.0.1:9931/v1/models",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                local_ai_kb.urlopen_local(bad_url, allow_remote=False)
+
+        class RedirectOrOkHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redir":
+                    self.send_response(302)
+                    self.send_header("Location", "http://example.com/")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"data": []}')
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), RedirectOrOkHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://192.0.2.1:9999"}):
+                with local_ai_kb.urlopen_local(f"http://127.0.0.1:{port}/ok", timeout=2.0, allow_remote=False) as resp:
+                    self.assertEqual(resp.status, 200)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                local_ai_kb.urlopen_local(f"http://127.0.0.1:{port}/redir", timeout=2.0, allow_remote=False)
+            self.assertEqual(ctx.exception.code, 302)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_ensure_server_prepends_loopback_host_when_omitted(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(stderr="")
+
+        with (
+            mock.patch.object(local_ai_kb, "read_service_base_url", return_value="http://127.0.0.1:9931"),
+            mock.patch.object(local_ai_kb, "load_server_config", return_value={"llama_service_args": ["--threads", "4"]}),
+            mock.patch.object(local_ai_kb, "fetch_models", side_effect=[None, [{"id": "m"}]]),
+            mock.patch.object(local_ai_kb.shutil, "which", return_value="/usr/bin/llama"),
+            mock.patch.object(local_ai_kb.os.path, "isfile", return_value=True),
+            mock.patch.object(local_ai_kb.subprocess, "run", side_effect=fake_run),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("LOCAL_AI_ALLOW_REMOTE", None)
+            os.environ.pop("LLAMA_ARG_HOST", None)
+            base_url, models = local_ai_kb.ensure_server()
+
+        self.assertEqual(base_url, "http://127.0.0.1:9931")
+        self.assertEqual(models, [{"id": "m"}])
+        self.assertEqual(calls[0][:5], ["/usr/bin/llama", "service", "start", "--host", "127.0.0.1"])
 
 
 class TestTaxonomyAndKnowledge(unittest.TestCase):

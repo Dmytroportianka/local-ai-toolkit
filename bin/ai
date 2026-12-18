@@ -440,7 +440,7 @@ def stream_chat(
     use_dim = sys.stderr.isatty()
 
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with local_ai_kb.urlopen_local(req, timeout=120) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 if not line or line.startswith(":") or not line.startswith("data:"):
@@ -489,7 +489,7 @@ def stream_chat(
         body = e.read().decode("utf-8", errors="replace").strip()
         print(f"Error: HTTP {e.code} from llama.cpp server: {body}", file=sys.stderr)
         sys.exit(1)
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
         print(f"Error: request to llama.cpp server failed: {e}", file=sys.stderr)
         sys.exit(1)
 

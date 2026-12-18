@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>local-ai-toolkit — Food for Your Coding Agent</title>
-  <meta name="description" content="Feed this repo to Codex, Claude Code, Antigravity (AGY), or OpenCode to interactively build and tune your own private, offline local AI toolkit." />
+  <meta name="description" content="Feed this repo to Codex, Claude Code, Antigravity (AGY), or OpenCode to interactively build and tune your own loopback-only local-model AI toolkit." />
   <style>
     :root {
       --bg: #0b0f17;
@@ -242,8 +242,8 @@
       <p class="subtitle">
         <code>local-ai-toolkit</code> is not a rigid one-size-fits-all dotfile dump. It is a
         setup wizard (<code>SETUP.md</code>) and portable toolkit designed for your coding agent to
-        <strong>interactively install, benchmark, and tune</strong> a small private AI setup on your own machine —
-        for sensitive documents, remote/offline locations, or everyday terminal speed.
+        <strong>interactively install, benchmark, and tune</strong> a small local-model AI setup on your own machine —
+        for loopback-only document search, offline locations, or everyday terminal speed.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/Dmytroportianka/local-ai-toolkit">View on GitHub</a>
@@ -279,8 +279,8 @@
       <p class="section-lead">Cloud models are great for heavy reasoning, but a small local setup shines where cloud tools don't fit.</p>
       <div class="grid-2">
         <div class="card">
-          <h3>Local-First &amp; Loopback-Enforced</h3>
-          <p>Search, tag, and ask questions about driver licenses, tax forms (W-2/1099), bank statements, or medical PDFs. The toolkit refuses non-loopback hosts by default (override only via <code>LOCAL_AI_ALLOW_REMOTE=1</code>).</p>
+          <h3>Local Models &amp; Loopback-Only</h3>
+          <p>Runs against local <code>llama.cpp</code> models over <code>http://</code> loopback only (<code>127.0.0.1</code> / <code>::1</code> / <code>localhost</code>), with proxies and redirects disabled by default (override only via <code>LOCAL_AI_ALLOW_REMOTE=1</code>). Local caches and notes remain plaintext on disk.</p>
         </div>
         <div class="card">
           <h3>Remote &amp; Offline Ready</h3>

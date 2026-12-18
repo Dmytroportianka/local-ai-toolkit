@@ -1232,7 +1232,7 @@ def chat_json(base_url: str, model_id: str, system_prompt: str, user_prompt: str
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with local_ai_kb.urlopen_local(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace").strip()

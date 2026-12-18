@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 KNOWLEDGE_DIR = os.path.expanduser(
@@ -125,16 +126,52 @@ def validate_host(host: str, allow_remote: bool | None = None) -> str:
 
 
 def validate_service_args(args: list[str], allow_remote: bool | None = None) -> None:
+    if allow_remote is None:
+        allow_remote = os.environ.get("LOCAL_AI_ALLOW_REMOTE") == "1"
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg == "--host" and i + 1 < len(args):
+        if arg == "--host":
+            if i + 1 >= len(args):
+                raise ValueError("--host requires a value")
             validate_host(args[i + 1], allow_remote=allow_remote)
             i += 2
             continue
         if arg.startswith("--host="):
             validate_host(arg.split("=", 1)[1], allow_remote=allow_remote)
         i += 1
+    if not allow_remote:
+        env_host = os.environ.get("LLAMA_ARG_HOST", "").strip()
+        if env_host:
+            validate_host(env_host, allow_remote=False)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Redirects are disabled for local llama.cpp requests",
+            headers,
+            fp,
+        )
+
+
+def urlopen_local(req, timeout: float = 120.0, allow_remote: bool | None = None):
+    """Open a llama.cpp HTTP request, enforcing loopback, scheme, proxy, and redirect rules."""
+    if allow_remote is None:
+        allow_remote = os.environ.get("LOCAL_AI_ALLOW_REMOTE") == "1"
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    parsed = urllib.parse.urlparse(url)
+    allowed_schemes = ("http", "https") if allow_remote else ("http",)
+    if parsed.scheme.lower() not in allowed_schemes:
+        raise ValueError(f"Refusing unsupported URL scheme '{parsed.scheme}'")
+    validate_host(parsed.hostname or "", allow_remote=allow_remote)
+    if allow_remote:
+        opener = urllib.request.build_opener()
+    else:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def read_service_base_url(allow_remote: bool | None = None) -> str:
@@ -156,7 +193,7 @@ def read_service_base_url(allow_remote: bool | None = None) -> str:
 def fetch_models(base_url: str, timeout: float = 2.0) -> list[dict] | None:
     req = urllib.request.Request(f"{base_url}/v1/models", method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urlopen_local(req, timeout=timeout) as resp:
             if resp.status != 200:
                 return None
             payload = json.loads(resp.read().decode("utf-8"))
@@ -182,10 +219,11 @@ def probe_server(timeout: float = 0.5) -> tuple[str, bool, list[str]]:
 
 
 def ensure_server() -> tuple[str, list[dict]]:
+    allow_remote = os.environ.get("LOCAL_AI_ALLOW_REMOTE") == "1"
     try:
-        base_url = read_service_base_url()
-        service_args = load_server_config()["llama_service_args"]
-        validate_service_args(service_args)
+        base_url = read_service_base_url(allow_remote=allow_remote)
+        service_args = list(load_server_config()["llama_service_args"])
+        validate_service_args(service_args, allow_remote=allow_remote)
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -199,9 +237,13 @@ def ensure_server() -> tuple[str, list[dict]]:
         print("Error: 'llama' binary not found in PATH or ~/.local/bin/llama", file=sys.stderr)
         sys.exit(1)
 
+    start_args = list(service_args)
+    if not allow_remote and not any(a == "--host" or a.startswith("--host=") for a in start_args):
+        start_args = ["--host", DEFAULT_HOST, *start_args]
+
     print("Starting llama.cpp server...", file=sys.stderr, flush=True)
     proc = subprocess.run(
-        [llama_bin, "service", "start", *service_args],
+        [llama_bin, "service", "start", *start_args],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -210,7 +252,11 @@ def ensure_server() -> tuple[str, list[dict]]:
 
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
-        base_url = read_service_base_url()
+        try:
+            base_url = read_service_base_url(allow_remote=allow_remote)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
         models = fetch_models(base_url, timeout=1.5)
         if models is not None:
             return base_url, models
@@ -637,7 +683,7 @@ def call_systemone(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urlopen_local(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace").strip()

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -18,6 +19,11 @@ import local_ai_kb
 TOOLS_DIR = os.path.join(local_ai_kb.KNOWLEDGE_DIR, "tools")
 DEFAULT_SYNC_DIRS = ["~/.local/bin", "~/.bun/bin"]
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+def is_safe_tool_name(name: str) -> bool:
+    return bool(name) and name not in (".", "..") and bool(SAFE_TOOL_NAME_RE.match(name))
 
 HISTORY_SKIP = {
     "cd", "ls", "ll", "la", "cat", "echo", "rm", "cp", "mv", "mkdir", "touch",
@@ -39,13 +45,16 @@ def usage(file=sys.stdout) -> None:
         "       ailearn --from-history [N]\n"
         "       ailearn --list\n"
         "\n"
-        "Inspect installed CLI tools/scripts and save compact Markdown cards\n"
-        "in ~/.config/ai-knowledge/tools/<name>.md for ai/aicmd/aisearch.\n"
+        "Inspect installed CLI tools/scripts passively (reads script headers, package metadata,\n"
+        "and man pages; never executes target binaries by default) and save compact Markdown\n"
+        "cards in ~/.config/ai-knowledge/tools/<name>.md for ai/aicmd/aisearch.\n"
         "\n"
         "Options:\n"
         "      --sync [dir...]       Scan ~/.local/bin & ~/.bun/bin (or dirs) for new tools\n"
         "      --from-history [N]    Learn top N recently used commands from shell history (default: 10)\n"
-        "      --exec-help           Also run '<tool> --help' with a 3s timeout (executes binary; not a sandbox)\n"
+        "      --exec-help           Explicitly run '<tool> --help' ONLY for named tools (cannot be\n"
+        "                            combined with --sync or --from-history; 3s timeout in an empty\n"
+        "                            temp dir; no -h fallback; not a sandbox)\n"
         "      --list                List all saved tool cards\n"
         "      --dry-run             Print generated Markdown without writing files\n"
         "      --force               Overwrite existing tool cards\n"
@@ -117,17 +126,29 @@ def parse_args(argv: list[str]) -> dict:
             print(f"Error: unknown option '{arg}'", file=sys.stderr)
             sys.exit(2)
 
+    if opts["exec_help"] and (opts["sync"] or opts["from_history"] is not None):
+        print(
+            "Error: --exec-help cannot be combined with --sync or --from-history; pass explicit tool names instead.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     if not opts["sync"] and opts["from_history"] is None and not opts["list_mode"] and not opts["targets"]:
         usage(sys.stderr)
         sys.exit(1)
     return opts
 
 
-def safe_run(cmd: list[str], timeout: int = 3) -> str:
+def safe_run(cmd: list[str], timeout: int = 3, cwd: str | None = None) -> str:
     env = os.environ.copy()
     env["DISPLAY"] = ""
     env["WAYLAND_DISPLAY"] = ""
     env["TERM"] = "dumb"
+    env["NO_COLOR"] = "1"
+    env["PAGER"] = "cat"
+    env["MANPAGER"] = "cat"
+    env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+    env["HOMEBREW_NO_ENV_HINTS"] = "1"
     try:
         proc = subprocess.run(
             cmd,
@@ -138,6 +159,7 @@ def safe_run(cmd: list[str], timeout: int = 3) -> str:
             errors="replace",
             timeout=timeout,
             env=env,
+            cwd=cwd,
             check=False,
         )
         return ANSI_RE.sub("", proc.stdout or "").strip()
@@ -146,6 +168,9 @@ def safe_run(cmd: list[str], timeout: int = 3) -> str:
 
 
 def extract_tool_docs(name: str, bin_path: str, exec_help: bool = False) -> str:
+    if not is_safe_tool_name(name):
+        return ""
+
     chunks: list[str] = []
 
     try:
@@ -164,29 +189,26 @@ def extract_tool_docs(name: str, bin_path: str, exec_help: bool = False) -> str:
         pass
 
     if shutil.which("pacman"):
-        pac = safe_run(["pacman", "-Qi", name], timeout=2)
+        pac = safe_run(["pacman", "-Qi", "--", name], timeout=2)
         if pac and "Description" in pac:
             desc_lines = [ln for ln in pac.splitlines() if ln.startswith(("Name", "Description", "URL"))]
             if desc_lines:
                 chunks.append("Package info:\n" + "\n".join(desc_lines))
     elif shutil.which("dpkg"):
-        dpkg = safe_run(["dpkg", "-s", name], timeout=2)
+        dpkg = safe_run(["dpkg", "-s", "--", name], timeout=2)
         if dpkg and "Description:" in dpkg:
             desc_lines = [ln for ln in dpkg.splitlines() if ln.startswith(("Package:", "Description:"))]
             if desc_lines:
                 chunks.append("Package info:\n" + "\n".join(desc_lines))
     elif shutil.which("brew"):
-        brew = safe_run(["brew", "info", "--formula", name], timeout=2)
+        brew = safe_run(["brew", "info", "--formula", "--", name], timeout=2)
         if brew:
             chunks.append("Package info:\n" + "\n".join(brew.splitlines()[:5]))
 
     help_out = ""
     if exec_help:
-        help_out = safe_run([bin_path, "--help"], timeout=3)
-        if not help_out or len(help_out) < 20:
-            alt = safe_run([bin_path, "-h"], timeout=3)
-            if len(alt) > len(help_out):
-                help_out = alt
+        with tempfile.TemporaryDirectory() as tmp_cwd:
+            help_out = safe_run([bin_path, "--help"], timeout=3, cwd=tmp_cwd)
         if help_out:
             chunks.append(f"Help output:\n{help_out[:1800]}")
 
@@ -235,7 +257,7 @@ def generate_card(base_url: str, model_id: str, name: str, raw_docs: str) -> str
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with local_ai_kb.urlopen_local(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace").strip()
@@ -309,6 +331,9 @@ def resolve_targets(opts: dict) -> list[tuple[str, str]]:
         for cmd, _ in counts.most_common():
             if cmd in HISTORY_SKIP or (cmd in existing and not opts["force"]):
                 continue
+            if not is_safe_tool_name(cmd):
+                print(f"Warning: skipping unsafe tool name '{cmd}'", file=sys.stderr)
+                continue
             found = shutil.which(cmd)
             if found:
                 items.append((cmd, found))
@@ -321,11 +346,19 @@ def resolve_targets(opts: dict) -> list[tuple[str, str]]:
         for t in opts["targets"]:
             p = os.path.expanduser(t)
             if os.path.isfile(p) and os.access(p, os.X_OK):
-                resolved.append((os.path.basename(p), os.path.abspath(p)))
+                name = os.path.basename(p)
+                if not is_safe_tool_name(name):
+                    print(f"Warning: skipping unsafe tool name '{name}'", file=sys.stderr)
+                    continue
+                resolved.append((name, os.path.abspath(p)))
             else:
+                name = os.path.basename(t)
+                if not is_safe_tool_name(name):
+                    print(f"Warning: skipping unsafe tool name '{name}'", file=sys.stderr)
+                    continue
                 found = shutil.which(t)
                 if found:
-                    resolved.append((os.path.basename(t), found))
+                    resolved.append((name, found))
                 else:
                     print(f"Warning: '{t}' not found in PATH", file=sys.stderr)
         return resolved
@@ -339,6 +372,9 @@ def resolve_targets(opts: dict) -> list[tuple[str, str]]:
             continue
         for fname in sorted(os.listdir(abs_d)):
             if fname.startswith(".") or "-bin-" in fname:
+                continue
+            if not is_safe_tool_name(fname):
+                print(f"Warning: skipping unsafe tool name '{fname}'", file=sys.stderr)
                 continue
             full = os.path.join(abs_d, fname)
             if os.path.isfile(full) and os.access(full, os.X_OK) and fname not in seen:
