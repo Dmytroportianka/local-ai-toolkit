@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""Agentic local folder/PDF/document search backed by llama.cpp and SQLite text cache."""
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_TEXT_CHARS = 65536
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".cache",
+    "target",
+    "build",
+    "dist",
+}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+OFFICE_EXTS = {".docx", ".odt", ".rtf", ".epub"}
+TEXT_EXTS = {
+    ".txt", ".md", ".org", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml",
+    ".ini", ".conf", ".log", ".html", ".htm", ".xml", ".py", ".js", ".ts",
+    ".tsx", ".jsx", ".sh", ".fish", ".rs", ".go", ".c", ".h", ".cpp", ".java",
+    ".rb", ".sql", ".tex",
+}
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: aisearch [options] [--] <query...>\n"
+        "\n"
+        "Agentic local search across PDFs, documents, notes, and files.\n"
+        "\n"
+        "Options:\n"
+        "  -d, --dir DIR       Folder to search (default: .)\n"
+        "  -t, --tag TAG       Filter to files with this tag (instant if no query)\n"
+        "  -g, --group GROUP   Filter to files in this group (instant if no query)\n"
+        "  -k, --knowledge     Search ~/.config/ai-knowledge directly\n"
+        "      --no-kb         Disable internal knowledge/folder context hints\n"
+        "  -n, --limit N       Max matches to return (default: 5)\n"
+        "      --max-depth N   Max directory recursion depth (default: 6)\n"
+        "      --reindex       Re-extract files in target folder instead of using cache\n"
+        "  -v, --verbose       Print agent actions to stderr\n"
+        "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
+        "  -h, --help          Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> dict:
+    opts = {
+        "dir": ".",
+        "tag": None,
+        "group": None,
+        "knowledge": False,
+        "use_kb": True,
+        "limit": 5,
+        "max_depth": 6,
+        "reindex": False,
+        "verbose": False,
+        "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg in ("-d", "--dir"):
+            if i + 1 >= len(argv):
+                print("Error: --dir requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["dir"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--dir="):
+            opts["dir"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg in ("-k", "--knowledge"):
+            opts["knowledge"] = True
+            opts["dir"] = local_ai_kb.KNOWLEDGE_DIR
+            i += 1
+        elif arg in ("-t", "--tag"):
+            if i + 1 >= len(argv):
+                print("Error: --tag requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["tag"] = argv[i + 1].strip().lower()
+            i += 2
+        elif arg.startswith("--tag="):
+            opts["tag"] = arg.split("=", 1)[1].strip().lower()
+            i += 1
+        elif arg in ("-g", "--group"):
+            if i + 1 >= len(argv):
+                print("Error: --group requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["group"] = argv[i + 1].strip().lower().removeprefix("group:")
+            i += 2
+        elif arg.startswith("--group="):
+            opts["group"] = arg.split("=", 1)[1].strip().lower().removeprefix("group:")
+            i += 1
+        elif arg == "--no-kb":
+            opts["use_kb"] = False
+            i += 1
+        elif arg in ("-n", "--limit"):
+            if i + 1 >= len(argv):
+                print("Error: --limit requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["limit"] = max(1, int(argv[i + 1]))
+            i += 2
+        elif arg.startswith("--limit="):
+            opts["limit"] = max(1, int(arg.split("=", 1)[1]))
+            i += 1
+        elif arg == "--max-depth":
+            if i + 1 >= len(argv):
+                print("Error: --max-depth requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["max_depth"] = max(0, int(argv[i + 1]))
+            i += 2
+        elif arg.startswith("--max-depth="):
+            opts["max_depth"] = max(0, int(arg.split("=", 1)[1]))
+            i += 1
+        elif arg == "--reindex":
+            opts["reindex"] = True
+            i += 1
+        elif arg in ("-v", "--verbose"):
+            opts["verbose"] = True
+            i += 1
+        elif arg in ("-m", "--model"):
+            if i + 1 >= len(argv):
+                print("Error: --model requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["model"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--model="):
+            opts["model"] = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"Error: unknown option '{arg}' (use -- before query)", file=sys.stderr)
+            sys.exit(2)
+
+    query = " ".join(argv[i:]).strip()
+    if not query and not opts["tag"] and not opts["group"]:
+        usage(sys.stderr)
+        sys.exit(1)
+    opts["query"] = query
+    return opts
+
+
+def run_tool(cmd: list[str], timeout: int = 10) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def extract_pdf(path: str, has_tesseract: bool, has_pdftoppm: bool) -> tuple[str, int]:
+    text = run_tool(["pdftotext", "-l", "5", "-layout", path, "-"], timeout=10)
+    if len(re.sub(r"\s+", "", text)) >= 40:
+        return text[:MAX_TEXT_CHARS], 0
+
+    if has_tesseract and has_pdftoppm:
+        with tempfile.TemporaryDirectory(prefix="aisearch_ocr_") as tmpdir:
+            prefix = os.path.join(tmpdir, "page")
+            subprocess.run(
+                ["pdftoppm", "-png", "-r", "150", "-f", "1", "-l", "2", path, prefix],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+            ocr_chunks = []
+            for img in sorted(glob.glob(os.path.join(tmpdir, "page*.png"))):
+                chunk = run_tool(["tesseract", img, "stdout", "--psm", "6"], timeout=15)
+                if chunk.strip():
+                    ocr_chunks.append(chunk)
+            combined = "\n".join(ocr_chunks).strip()
+            if combined:
+                return combined[:MAX_TEXT_CHARS], 0
+
+    meta = run_tool(["pdfinfo", path], timeout=5)
+    return meta[:MAX_TEXT_CHARS], 1
+
+
+def extract_text(path: str, ext: str, has_tesseract: bool, has_pdftoppm: bool) -> tuple[str, int]:
+    if ext == ".pdf":
+        return extract_pdf(path, has_tesseract, has_pdftoppm)
+    if ext in IMAGE_EXTS:
+        if has_tesseract:
+            text = run_tool(["tesseract", path, "stdout", "--psm", "6"], timeout=15)
+            return text[:MAX_TEXT_CHARS], 0
+        return "", 1
+    if ext in OFFICE_EXTS:
+        text = run_tool(["pandoc", "-t", "plain", path], timeout=10)
+        return text[:MAX_TEXT_CHARS], 0
+    if ext in TEXT_EXTS or ext == "":
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(MAX_TEXT_CHARS)
+            if b"\x00" in raw[:1024]:
+                return "", 0
+            return raw.decode("utf-8", errors="replace"), 0
+        except OSError:
+            return "", 0
+    return "", 0
+
+
+def index_directory(target_dir: str, max_depth: int, reindex: bool) -> list[dict]:
+    has_tesseract = shutil.which("tesseract") is not None
+    has_pdftoppm = shutil.which("pdftoppm") is not None
+    ocr_ver = 1 if has_tesseract else 0
+
+    conn = local_ai_kb.open_index_db(readonly=False)
+    records: list[dict] = []
+    base_depth = target_dir.rstrip(os.sep).count(os.sep)
+
+    try:
+        for root, dirs, files in os.walk(target_dir):
+            cur_depth = root.rstrip(os.sep).count(os.sep) - base_depth
+            if cur_depth >= max_depth:
+                dirs[:] = []
+            else:
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+
+            for fname in sorted(files):
+                if fname.startswith("."):
+                    continue
+                full_path = os.path.join(root, fname)
+                try:
+                    st = os.stat(full_path)
+                except OSError:
+                    continue
+                if st.st_size > MAX_FILE_BYTES:
+                    continue
+
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in (TEXT_EXTS | OFFICE_EXTS | IMAGE_EXTS | {".pdf", ""}):
+                    continue
+
+                rel_path = os.path.relpath(full_path, target_dir)
+                row = None
+                if not reindex:
+                    row = conn.execute(
+                        "SELECT mtime_ns, size, ocr_ver, text, needs_ocr FROM files WHERE path = ?",
+                        (full_path,),
+                    ).fetchone()
+
+                if row and row[0] == st.st_mtime_ns and row[1] == st.st_size and row[2] == ocr_ver:
+                    text, needs_ocr = row[3], int(row[4])
+                else:
+                    text, needs_ocr = extract_text(full_path, ext, has_tesseract, has_pdftoppm)
+                    conn.execute(
+                        """
+                        INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(path) DO UPDATE SET
+                            mtime_ns=excluded.mtime_ns,
+                            size=excluded.size,
+                            ocr_ver=excluded.ocr_ver,
+                            text=excluded.text,
+                            needs_ocr=excluded.needs_ocr
+                        """,
+                        (full_path, st.st_mtime_ns, st.st_size, ocr_ver, text, needs_ocr),
+                    )
+
+                group_name = ""
+                tags_list: list[str] = []
+                trow = conn.execute(
+                    "SELECT group_name, tags_json FROM file_tags WHERE path = ?",
+                    (full_path,),
+                ).fetchone()
+                if trow:
+                    group_name = str(trow[0] or "")
+                    try:
+                        tags_list = [
+                            str(t["tag"])
+                            for t in json.loads(trow[1])
+                            if isinstance(t, dict) and t.get("tag")
+                        ]
+                    except ValueError:
+                        tags_list = []
+
+                for xt in local_ai_kb.read_xattr_tags(full_path):
+                    if xt.startswith("group:"):
+                        if not group_name:
+                            group_name = xt.split(":", 1)[1]
+                    elif xt not in tags_list:
+                        tags_list.append(xt)
+
+                records.append(
+                    {
+                        "rel": rel_path,
+                        "abs": full_path,
+                        "ext": ext or "file",
+                        "size": st.st_size,
+                        "text": text,
+                        "needs_ocr": needs_ocr,
+                        "group": group_name,
+                        "tags": tags_list,
+                    }
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return records
+
+
+def chat_json(base_url: str, model_id: str, messages: list[dict], max_tokens: int = 512) -> dict:
+    payload = {
+        "model": model_id,
+        "stream": False,
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {"type": "json_object"},
+        "messages": messages,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace").strip()
+        print(f"Error: HTTP {e.code} from llama.cpp server: {body}", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        print(f"Error: request to llama.cpp server failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+    try:
+        return json.loads(content)
+    except ValueError:
+        match = re.search(r"\{.*\}", content, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group(0))
+            except ValueError:
+                pass
+        return {}
+
+
+def expand_keywords(base_url: str, model_id: str, query: str) -> list[str]:
+    base_words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{2,}", query)]
+    resp = chat_json(
+        base_url,
+        model_id,
+        [
+            {
+                "role": "system",
+                "content": (
+                    "Return JSON {\"keywords\": [...]} with 6 to 10 short lowercase keywords, "
+                    "synonyms, or document abbreviations related to the user's search query."
+                ),
+            },
+            {"role": "user", "content": f"Query: {query}"},
+        ],
+        max_tokens=120,
+    )
+    kws = resp.get("keywords")
+    merged: list[str] = []
+    seen: set[str] = set()
+    for item in (base_words + (kws if isinstance(kws, list) else [])):
+        s = str(item).strip().lower()
+        if len(s) >= 2 and s not in seen:
+            seen.add(s)
+            merged.append(s)
+    return merged[:12]
+
+
+def score_records(records: list[dict], query: str, keywords: list[str]) -> list[dict]:
+    q_lower = query.lower()
+    scored = []
+    for rec in records:
+        rel_l = rec["rel"].lower()
+        txt_l = rec["text"].lower()
+        score = 0
+        if q_lower in rel_l:
+            score += 5
+        if q_lower in txt_l:
+            score += 5
+        for kw in keywords:
+            if kw in rel_l:
+                score += 3
+            if kw in txt_l:
+                score += 2 + min(3, txt_l.count(kw) // 2)
+            if kw == rec.get("group", "").lower() or any(kw == t.lower() for t in rec.get("tags", [])):
+                score += 4
+        scored.append((score, rec))
+
+    scored.sort(key=lambda item: (item[0], item[1]["ext"] == ".pdf"), reverse=True)
+    if len(scored) <= 20:
+        return [item[1] for item in scored]
+
+    top = [item[1] for item in scored[:15]]
+    top_rels = {r["rel"] for r in top}
+    for _, rec in scored[15:]:
+        if len(top) >= 20:
+            break
+        if rec["ext"] in (".pdf", *IMAGE_EXTS) and rec["rel"] not in top_rels:
+            top.append(rec)
+            top_rels.add(rec["rel"])
+    return top
+
+
+def preview_for(rec: dict, keywords: list[str]) -> str:
+    text = re.sub(r"\s+", " ", rec["text"]).strip()
+    if not text:
+        return "[empty / scanned without OCR]" if rec["needs_ocr"] else "[empty]"
+    lower = text.lower()
+    for kw in keywords:
+        idx = lower.find(kw)
+        if idx != -1:
+            start = max(0, idx - 60)
+            return text[start : start + 220]
+    return text[:220]
+
+
+def tool_read(by_rel: dict[str, dict], rel_path: str, offset: int) -> str:
+    rec = by_rel.get(rel_path)
+    if rec is None:
+        return json.dumps({"error": f"File not found: {rel_path}"})
+    offset = max(0, int(offset))
+    text = rec["text"]
+    return json.dumps(
+        {
+            "path": rel_path,
+            "offset": offset,
+            "total_chars": len(text),
+            "needs_ocr": bool(rec["needs_ocr"]),
+            "content": text[offset : offset + 2500],
+        }
+    )
+
+
+def tool_grep(records: list[dict], pattern: str) -> str:
+    hits = []
+    try:
+        rx = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        rx = re.compile(re.escape(pattern), re.IGNORECASE)
+
+    for rec in records:
+        m = rx.search(rec["text"]) or rx.search(rec["rel"])
+        if m:
+            txt = re.sub(r"\s+", " ", rec["text"])
+            idx = m.start() if m.re.search(rec["text"]) else 0
+            start = max(0, idx - 40)
+            hits.append({"path": rec["rel"], "snippet": txt[start : start + 160]})
+            if len(hits) >= 10:
+                break
+    return json.dumps(
+        {
+            "query": pattern,
+            "matches": hits,
+            **(
+                {"note": "No matches. Use 'read' on promising candidate files instead of repeating 'grep', or return 'done'."}
+                if not hits
+                else {}
+            ),
+        }
+    )
+
+
+def resolve_path(path_str: str, by_rel: dict[str, dict]) -> str | None:
+    if path_str in by_rel:
+        return path_str
+    norm = path_str.lstrip("./")
+    if norm in by_rel:
+        return norm
+    base = os.path.basename(norm)
+    matches = [rel for rel in by_rel if os.path.basename(rel) == base]
+    return matches[0] if len(matches) == 1 else None
+
+
+def run_agent(
+    base_url: str,
+    model_id: str,
+    target_dir: str,
+    query: str,
+    records: list[dict],
+    keywords: list[str],
+    limit: int,
+    verbose: bool,
+    kb_context: str = "",
+) -> list[dict]:
+    by_rel = {r["rel"]: r for r in records}
+    candidates = score_records(records, query, keywords)
+
+    cand_lines = []
+    for rec in candidates:
+        prev = preview_for(rec, keywords)
+        ocr_tag = " [needs_ocr]" if rec["needs_ocr"] else ""
+        meta_bits = []
+        if rec.get("group") and rec["group"] != "unclassified":
+            meta_bits.append(f"group={rec['group']}")
+        if rec.get("tags"):
+            meta_bits.append(f"tags={','.join(rec['tags'])}")
+        meta_str = f" [{' '.join(meta_bits)}]" if meta_bits else ""
+        cand_lines.append(f"- {rec['rel']} ({rec['ext']}, {rec['size']}B{ocr_tag}{meta_str}): {prev}")
+
+    system_prompt = (
+        f"You are a local file search agent searching '{target_dir}' ({len(records)} files indexed). "
+        "Respond with a single JSON object choosing one action:\n"
+        '1) {"action": "read", "path": "<rel_path>", "offset": 0} — read up to 2500 chars of a file.\n'
+        '2) {"action": "grep", "query": "<term>"} — search all indexed files for a keyword or regex.\n'
+        '3) {"action": "done", "matches": [{"path": "<rel_path>", "confidence": "high|medium|low", '
+        '"reason": "<brief evidence from file>"}]}\n'
+        "Rules: Prefer 'read' on promising or generically named files (like scan_*.pdf) rather than "
+        "repeating 'grep' calls. Never invent file paths not listed or returned by tools. "
+        f"Return at most {limit} matches."
+    )
+    if kb_context:
+        system_prompt += f"\n\nWorkspace context:\n{kb_context}"
+    user_prompt = (
+        f"Search query: {query}\n"
+        f"Expanded keywords: {', '.join(keywords)}\n"
+        "Candidate files:\n" + "\n".join(cand_lines)
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    seen_reads: set[tuple[str, int]] = set()
+    final_matches: list[dict] = []
+
+    for turn in range(6):
+        resp = chat_json(base_url, model_id, messages, max_tokens=512)
+        action = str(resp.get("action") or "").lower()
+        if verbose:
+            print(f"[agent turn {turn + 1}] {json.dumps(resp)}", file=sys.stderr, flush=True)
+
+        if action == "done":
+            raw_matches = resp.get("matches")
+            if isinstance(raw_matches, list):
+                final_matches = raw_matches
+            break
+
+        messages.append({"role": "assistant", "content": json.dumps(resp)})
+
+        if action == "read":
+            req_path = str(resp.get("path") or "")
+            offset = int(resp.get("offset") or 0)
+            resolved = resolve_path(req_path, by_rel) or req_path
+            key = (resolved, offset)
+            if key in seen_reads:
+                tool_out = json.dumps(
+                    {"note": f"Already read {resolved} at offset {offset}. Read a different file or return 'done'."}
+                )
+            else:
+                seen_reads.add(key)
+                tool_out = tool_read(by_rel, resolved, offset)
+            messages.append({"role": "user", "content": f"Tool result (read):\n{tool_out}"})
+        elif action == "grep":
+            term = str(resp.get("query") or "")
+            tool_out = tool_grep(records, term)
+            messages.append({"role": "user", "content": f"Tool result (grep):\n{tool_out}"})
+        else:
+            messages.append(
+                {"role": "user", "content": 'Invalid action. Reply with JSON using action "read", "grep", or "done".'}
+            )
+    else:
+        messages.append(
+            {"role": "user", "content": 'Turn limit reached. Return {"action": "done", "matches": [...]} now.'}
+        )
+        resp = chat_json(base_url, model_id, messages, max_tokens=512)
+        if verbose:
+            print(f"[agent final] {json.dumps(resp)}", file=sys.stderr, flush=True)
+        raw_matches = resp.get("matches")
+        if isinstance(raw_matches, list):
+            final_matches = raw_matches
+
+    validated: list[dict] = []
+    seen_paths: set[str] = set()
+    for m in final_matches:
+        if not isinstance(m, dict):
+            continue
+        resolved = resolve_path(str(m.get("path") or ""), by_rel)
+        if not resolved or resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+        conf = str(m.get("confidence") or "medium").upper()
+        if conf not in ("HIGH", "MEDIUM", "LOW"):
+            conf = "MEDIUM"
+        validated.append(
+            {"path": resolved, "confidence": conf, "reason": str(m.get("reason") or "").strip()}
+        )
+        if len(validated) >= limit:
+            break
+    return validated
+
+
+def main() -> None:
+    try:
+        opts = parse_args(sys.argv[1:])
+        target_dir = os.path.abspath(os.path.expanduser(opts["dir"]))
+        if not os.path.isdir(target_dir):
+            print(f"Error: directory not found: {target_dir}", file=sys.stderr)
+            sys.exit(1)
+
+        records = index_directory(target_dir, opts["max_depth"], opts["reindex"])
+        if not records:
+            print(f"No searchable files found in {target_dir}.")
+            return
+
+        if opts["tag"] or opts["group"]:
+            filtered = []
+            for r in records:
+                if opts["group"] and r.get("group", "").lower() != opts["group"]:
+                    continue
+                if opts["tag"] and opts["tag"] not in {t.lower() for t in r.get("tags", [])}:
+                    continue
+                filtered.append(r)
+            records = filtered
+            if not records:
+                print("No matching files found.")
+                return
+
+        use_color = sys.stdout.isatty()
+        if not opts["query"]:
+            for r in records[: opts["limit"]]:
+                grp = r.get("group") or "untagged"
+                t_str = ", ".join(r.get("tags", []))
+                tag_part = f"  tags: {t_str}" if t_str else ""
+                if use_color:
+                    print(f"\033[1;32m[{grp}]\033[0m {r['rel']}{tag_part}")
+                else:
+                    print(f"[{grp}] {r['rel']}{tag_part}")
+            return
+
+        base_url, models = local_ai_kb.ensure_server()
+        model_id, model_info = local_ai_kb.pick_best_model(models, opts["model"]) if hasattr(local_ai_kb, "pick_best_model") else local_ai_kb.pick_best_text_model(models, opts["model"])
+        status_val = ((model_info or {}).get("status") or {}).get("value")
+        if model_info is not None and status_val != "loaded":
+            print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
+        keywords = expand_keywords(base_url, model_id, opts["query"])
+        if opts["verbose"]:
+            print(f"[indexed] {len(records)} files; keywords={keywords}", file=sys.stderr, flush=True)
+
+        kb_context = ""
+        if opts["use_kb"] and os.path.realpath(target_dir) != os.path.realpath(local_ai_kb.KNOWLEDGE_DIR):
+            env_info = local_ai_kb.detect_environment()
+            kb_text = local_ai_kb.load_knowledge(
+                opts["query"],
+                always_files=("folders.md",),
+                max_always_chars=600,
+                max_matched_chars=800,
+            )
+            kb_context = f"{env_info}\n{kb_text}".strip()
+
+        matches = run_agent(
+            base_url,
+            model_id,
+            target_dir,
+            opts["query"],
+            records,
+            keywords,
+            opts["limit"],
+            opts["verbose"],
+            kb_context,
+        )
+
+        if not matches:
+            print("No matching files found.")
+        else:
+            for item in matches:
+                badge = f"[{item['confidence']}]"
+                if use_color:
+                    color = "\033[1;32m" if item["confidence"] == "HIGH" else "\033[1;33m"
+                    print(f"{color}{badge}\033[0m {item['path']}")
+                else:
+                    print(f"{badge} {item['path']}")
+                if item["reason"]:
+                    print(f"       {item['reason']}")
+
+        ocr_missing = sum(1 for r in records if r["needs_ocr"] == 1)
+        if ocr_missing and shutil.which("tesseract") is None:
+            print(
+                f"Note: {ocr_missing} scanned PDF/image file(s) had no text layer; "
+                f"{local_ai_kb.ocr_install_hint()} to enable OCR.",
+                file=sys.stderr,
+            )
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

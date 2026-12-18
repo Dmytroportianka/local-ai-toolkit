@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Natural language to runnable shell command, backed by the local llama.cpp server."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+RISKY_PATTERNS = (
+    re.compile(r"\brm\s+.*-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+.*-[a-zA-Z]*f[a-zA-Z]*r", re.IGNORECASE),
+    re.compile(r"\bmkfs(\.\w+)?\b"),
+    re.compile(r"\bdd\s+if="),
+    re.compile(r">\s*/dev/(sd|nvme|vd|hd|loop|disk)"),
+    re.compile(r"\bchmod\s+-R\s+777\s+/(\s|$)"),
+    re.compile(r":\(\)\s*\{"),
+)
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: aicmd [-p|--print] [--no-kb] [-m|--model MODEL] [--] <description...>\n"
+        "\n"
+        "Generate a shell command from natural language using the local llama.cpp server\n"
+        "and prompt before running. Reads ~/.config/ai-knowledge/ for internal tools & conventions.\n"
+        "\n"
+        "Options:\n"
+        "  -p, --print         Print command only (do not prompt or execute)\n"
+        "      --no-kb         Disable environment/tool and knowledge-base context\n"
+        "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
+        "  -h, --help          Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[bool, bool, str | None, str]:
+    print_only = False
+    use_kb = True
+    model_override = os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL")
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg in ("-p", "--print"):
+            print_only = True
+            i += 1
+        elif arg == "--no-kb":
+            use_kb = False
+            i += 1
+        elif arg in ("-m", "--model"):
+            if i + 1 >= len(argv):
+                print("Error: --model requires a value", file=sys.stderr)
+                sys.exit(2)
+            model_override = argv[i + 1]
+            i += 2
+        elif arg.startswith("--model="):
+            model_override = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("-m="):
+            model_override = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"Error: unknown option '{arg}' (use -- before description)", file=sys.stderr)
+            sys.exit(2)
+
+    desc = " ".join(argv[i:]).strip()
+    if not desc:
+        usage(sys.stderr)
+        sys.exit(1)
+    return print_only, use_kb, model_override, desc
+
+
+def clean_command(raw: str) -> str:
+    text = raw.strip()
+    fence_match = re.search(r"```(?:[a-zA-Z0-9_-]+)?\s*\n(.*?)```", text, re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    elif text.startswith("```") and text.endswith("```"):
+        text = text[3:-3].strip()
+
+    if len(text) >= 2 and text.startswith("`") and text.endswith("`"):
+        text = text[1:-1].strip()
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    cmd = lines[0]
+    if cmd.startswith("$ "):
+        cmd = cmd[2:].strip()
+    elif cmd.startswith("> "):
+        cmd = cmd[2:].strip()
+    return cmd
+
+
+def generate_command(
+    base_url: str, model_id: str, shell_name: str, cwd: str, desc: str, use_kb: bool
+) -> str:
+    system_prompt = (
+        f"You convert user requests into a single runnable {shell_name} shell command. "
+        "Output ONLY the raw command. No markdown fences, no backticks, no '$ ' prefix, and no explanation."
+    )
+    if use_kb:
+        env_info = local_ai_kb.detect_environment()
+        kb_text = local_ai_kb.load_knowledge(
+            desc, always_files=("tools.md",), max_always_chars=900, max_matched_chars=800
+        )
+        system_prompt += (
+            f"\n\nEnvironment: {env_info}\n"
+            "Prefer the user's installed package manager, CLI tools, and custom commands when they fit the task."
+        )
+        if kb_text:
+            system_prompt += f"\n\nInternal tools & knowledge:\n{kb_text}"
+
+    cwd_ctx = local_ai_kb.detect_cwd_context(cwd) if use_kb else ""
+    user_prompt = f"Current directory: {cwd}\n"
+    if cwd_ctx:
+        user_prompt += f"Folder context: {cwd_ctx}\n"
+    user_prompt += f"Shell: {shell_name}\nTask: {desc}"
+
+    payload = {
+        "model": model_id,
+        "stream": False,
+        "temperature": 0.1,
+        "repeat_penalty": 1.15,
+        "max_tokens": 128,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace").strip()
+        print(f"Error: HTTP {e.code} from llama.cpp server: {body}", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        print(f"Error: request to llama.cpp server failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    return clean_command(content)
+
+
+def explain_command(base_url: str, model_id: str, cmd: str) -> str:
+    payload = {
+        "model": model_id,
+        "stream": False,
+        "temperature": 0.1,
+        "max_tokens": 180,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {
+                "role": "system",
+                "content": "Briefly explain what this shell command and its flags do in 2-4 concise bullet lines.",
+            },
+            {"role": "user", "content": cmd},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        return f"Could not explain command: {e}"
+
+
+def edit_command(initial: str) -> str:
+    try:
+        import readline
+
+        def hook() -> None:
+            readline.insert_text(initial)
+            readline.redisplay()
+
+        readline.set_pre_input_hook(hook)
+        try:
+            edited = input("Edit command: ")
+        finally:
+            readline.set_pre_input_hook(None)
+        return edited.strip()
+    except Exception:
+        print(f"Original: {initial}", file=sys.stderr)
+        return input("Enter command: ").strip()
+
+
+def is_risky(cmd: str) -> bool:
+    return any(p.search(cmd) for p in RISKY_PATTERNS)
+
+
+def main() -> None:
+    try:
+        print_only, use_kb, model_override, desc = parse_args(sys.argv[1:])
+        base_url, models = local_ai_kb.ensure_server()
+        model_id, model_info = local_ai_kb.pick_best_text_model(models, model_override)
+
+        status_val = ((model_info or {}).get("status") or {}).get("value")
+        if model_info is not None and status_val != "loaded":
+            print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
+        shell_path = os.environ.get("SHELL") or "/bin/sh"
+        shell_name = os.path.basename(shell_path)
+        cmd = generate_command(base_url, model_id, shell_name, os.getcwd(), desc, use_kb)
+        if not cmd:
+            print("Error: model returned an empty command", file=sys.stderr)
+            sys.exit(1)
+
+        if print_only or not sys.stdout.isatty() or not sys.stdin.isatty():
+            print(cmd)
+            return
+
+        while True:
+            print(f"\033[1;36m{cmd}\033[0m")
+            if is_risky(cmd):
+                print(
+                    "\033[33mWarning: potentially destructive command — review carefully.\033[0m",
+                    file=sys.stderr,
+                )
+
+            choice = input("[r]un / [c]opy / [e]dit / [?]explain / [a]refine / [N]o: ").strip().lower()
+            if choice in ("r", "y", "yes"):
+                res = subprocess.run([shell_path, "-c", cmd], check=False)
+                sys.exit(res.returncode)
+            elif choice == "c":
+                if local_ai_kb.copy_to_clipboard(cmd):
+                    print("Copied to clipboard.", file=sys.stderr)
+                else:
+                    print("Error: no clipboard tool (pbcopy, wl-copy, xsel, xclip) available.", file=sys.stderr)
+                    sys.exit(1)
+                return
+            elif choice == "e":
+                edited = edit_command(cmd)
+                if edited:
+                    res = subprocess.run([shell_path, "-c", edited], check=False)
+                    sys.exit(res.returncode)
+                return
+            elif choice == "?":
+                print(explain_command(base_url, model_id, cmd), file=sys.stderr)
+            elif choice == "a":
+                feedback = input("Refine: ").strip()
+                if feedback:
+                    refined_desc = f"{desc}\nPrevious command: {cmd}\nUser refinement: {feedback}"
+                    updated = generate_command(base_url, model_id, shell_name, os.getcwd(), refined_desc, use_kb)
+                    if updated:
+                        cmd = updated
+            else:
+                return
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Launch OpenCode strictly against the local llama.cpp server and best local model."""
+
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: opencode-local [opencode args...]\n"
+        "\n"
+        "Start OpenCode strictly against your local llama.cpp server\n"
+        "(auto-starts `llama service start` if not running and locks provider to llama-cpp).\n"
+        "\n"
+        "Environment:\n"
+        "  OPENCODE_LOCAL_MODEL   Override local model ID (or LLAMA_MODEL)",
+        file=file,
+    )
+
+
+def main() -> None:
+    try:
+        if any(a in ("-h", "--help") for a in sys.argv[1:2]):
+            usage(sys.stdout)
+            return
+
+        base_url, models = local_ai_kb.ensure_server()
+        override = os.environ.get("OPENCODE_LOCAL_MODEL") or os.environ.get("LLAMA_MODEL")
+        model_id, model_info = local_ai_kb.pick_best_text_model(models, override)
+
+        ctx = int((model_info or {}).get("context_length") or 32768)
+        output_limit = min(8192, max(2048, ctx // 4))
+
+        config_override = {
+            "enabled_providers": ["llama-cpp"],
+            "model": f"llama-cpp/{model_id}",
+            "small_model": f"llama-cpp/{model_id}",
+            "provider": {
+                "llama-cpp": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": "llama.cpp (local)",
+                    "options": {
+                        "baseURL": f"{base_url}/v1",
+                    },
+                    "models": {
+                        model_id: {
+                            "name": model_id,
+                            "limit": {
+                                "context": ctx,
+                                "output": output_limit,
+                            },
+                        }
+                    },
+                }
+            },
+        }
+
+        opencode_bin = shutil.which("opencode") or os.path.expanduser("~/.bun/bin/opencode")
+        if not os.path.isfile(opencode_bin):
+            print("Error: 'opencode' binary not found in PATH or ~/.bun/bin/opencode", file=sys.stderr)
+            sys.exit(1)
+
+        env = os.environ.copy()
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config_override)
+
+        args = sys.argv[1:]
+        if "--standalone" not in args:
+            args = ["--standalone", *args]
+
+        print(f"opencode-local: {model_id} ({base_url}/v1)", file=sys.stderr, flush=True)
+        os.execvpe(opencode_bin, [opencode_bin, *args], env)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

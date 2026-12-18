@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Instant cheat sheet, reindex guide, and live status for local AI commands."""
+
+import os
+import shutil
+import sqlite3
+import sys
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+DOC_EXTS = {".pdf", ".docx", ".odt", ".rtf", ".epub", ".md", ".txt"}
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".cache",
+    "target",
+    "build",
+    "dist",
+}
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: aihelp [-s|--status] [dir...]\n"
+        "\n"
+        "Show local AI commands, when to use each, what needs reindexing,\n"
+        "and a live status snapshot of llama.cpp and indexed folders.\n"
+        "\n"
+        "Options:\n"
+        "  -s, --status    Show only live system & folder reindex status\n"
+        "  -h, --help      Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> tuple[bool, list[str]]:
+    status_only = False
+    extra_dirs: list[str] = []
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg in ("-s", "--status"):
+            status_only = True
+        elif arg.startswith("-"):
+            print(f"Error: unknown option '{arg}'", file=sys.stderr)
+            sys.exit(2)
+        else:
+            extra_dirs.append(arg)
+    return status_only, extra_dirs
+
+
+def c(text: str, code: str, use_color: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if use_color else text
+
+
+def print_table(headers: list[str], rows: list[list[str]], use_color: bool) -> None:
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    header_line = "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
+    sep_line = "  ".join("-" * widths[i] for i in range(len(headers)))
+    print(c(header_line, "1", use_color))
+    print(c(sep_line, "2", use_color))
+    for row in rows:
+        print("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))))
+
+
+def load_db_maps() -> tuple[dict[str, tuple[int, int, str]], dict[str, int]]:
+    tags_map: dict[str, tuple[int, int, str]] = {}
+    ocr_map: dict[str, int] = {}
+    if not os.path.isfile(local_ai_kb.CACHE_DB):
+        return tags_map, ocr_map
+
+    try:
+        conn = local_ai_kb.open_index_db(readonly=True)
+        try:
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "file_tags" in tables:
+                for path, mtime_ns, size, tax_hash in conn.execute(
+                    "SELECT path, mtime_ns, size, taxonomy_hash FROM file_tags"
+                ):
+                    tags_map[path] = (int(mtime_ns), int(size), str(tax_hash))
+            if "files" in tables:
+                for path, needs_ocr in conn.execute("SELECT path, needs_ocr FROM files"):
+                    ocr_map[path] = int(needs_ocr)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return tags_map, ocr_map
+
+
+def scan_folder(
+    display_path: str,
+    tags_map: dict[str, tuple[int, int, str]],
+    ocr_map: dict[str, int],
+    tax_hash: str,
+    max_depth: int = 4,
+) -> list[str]:
+    abs_dir = os.path.abspath(os.path.expanduser(display_path))
+    if not os.path.isdir(abs_dir):
+        return [display_path, "-", "-", "-", "-", "missing folder"]
+
+    base_depth = abs_dir.rstrip(os.sep).count(os.sep)
+    doc_count = 0
+    non_doc_nested = 0
+    tagged_ok = 0
+    stale_count = 0
+    needs_ocr = 0
+
+    for root, dirs, files in os.walk(abs_dir):
+        cur_depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if cur_depth >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+
+        for fname in files:
+            if fname.startswith("."):
+                continue
+            full_path = os.path.join(root, fname)
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in DOC_EXTS:
+                if cur_depth > 0:
+                    non_doc_nested += 1
+                continue
+
+            doc_count += 1
+            if ocr_map.get(full_path, 0) == 1:
+                needs_ocr += 1
+
+            tinfo = tags_map.get(full_path)
+            if tinfo:
+                try:
+                    st = os.stat(full_path)
+                    if st.st_mtime_ns == tinfo[0] and st.st_size == tinfo[1] and tinfo[2] == tax_hash:
+                        tagged_ok += 1
+                    else:
+                        stale_count += 1
+                except OSError:
+                    stale_count += 1
+
+    untagged = max(0, doc_count - tagged_ok)
+    if os.path.realpath(abs_dir) == os.path.realpath(local_ai_kb.KNOWLEDGE_DIR):
+        action = "Read live (auto)"
+    elif doc_count == 0:
+        action = "Empty"
+    elif untagged == 0:
+        action = "Up to date"
+    elif non_doc_nested > 500:
+        action = f"aitag --max-depth 0 {display_path}"
+    else:
+        action = f"aitag {display_path}"
+
+    untagged_str = str(untagged) if stale_count == 0 else f"{untagged} ({stale_count} stale)"
+    return [display_path, str(doc_count), str(tagged_ok), untagged_str, str(needs_ocr), action]
+
+
+def main() -> None:
+    status_only, extra_dirs = parse_args(sys.argv[1:])
+    use_color = sys.stdout.isatty()
+
+    if not status_only:
+        print(c("=== Local AI Commands ===", "1;36", use_color))
+        print_table(
+            ["Command", "Model", "When to Use"],
+            [
+                ["ai", "Text LLM", "Quick trivia, piped diffs/logs, or Q&A from tagged files (--tag, --group, -k, -t)"],
+                ["aicmd", "Text LLM", "Plain English -> runnable shell command with [r]un/[c]opy/[e]dit/[?]explain/[a]refine"],
+                ["aitag", "Laya (dec)", "Tag & group files/PDFs into SQLite + xattrs (--dry-run, --find, --list, --clear)"],
+                ["aisearch", "Text LLM", "Agentic search across PDFs/docs/notes (-d, -k, --tag, --group, --reindex)"],
+                ["ailearn", "Text LLM", "Learn CLI binaries/history into ~/.config/ai-knowledge/tools/*.md (--sync, --from-history)"],
+                ["opencode-local", "Text LLM", "Offline/zero-cost OpenCode session locked to local llama.cpp"],
+                ["aihelp", "(instant)", "Show this cheat sheet + live server/index status (-s for status only)"],
+            ],
+            use_color,
+        )
+        print()
+
+        print(c("=== Best Workflows & Quick Examples ===", "1;36", use_color))
+        print("  ai what is the tallest mountain")
+        print("  git diff --staged | ai write a concise commit message")
+        print("  aicmd find pdfs modified this week")
+        print("  aitag --max-depth 0 ~/Downloads                # tag top-level Downloads (skips code trees)")
+        print("  aitag --find drivers-license ~/Documents       # instant lookup (no LLM call)")
+        print("  aisearch -d ~/Documents --tag drivers-license  # instant tag filter")
+        print("  aisearch -d ~/Documents driver license         # agentic search (uses tags + reads PDFs)")
+        print("  ai --tag tax what was my 2025 dividend total   # answer directly from tagged files")
+        print("  ailearn --from-history 10                      # generate tool cards from recent shell commands")
+        print()
+
+    print(c("=== What Needs Reindexing ===", "1;36", use_color))
+    print_table(
+        ["Store / Component", "Updates", "When to Reindex / Restart"],
+        [
+            ["~/.config/ai-knowledge/*.md", "Live (every run)", "Never — edits apply immediately"],
+            ["aisearch text cache (SQLite)", "Auto on run", "Only after installing tesseract: aisearch --reindex -d <dir> <q>"],
+            ["aitag tags & groups (SQLite+xattr)", "Manual (incremental)", "After adding new docs or editing tags.md: aitag <dir>"],
+            ["llama router service", "On-demand model load", "After llama download or server.json changes: llama service restart"],
+        ],
+        use_color,
+    )
+    print()
+
+    print(c("=== Live Status ===", "1;36", use_color))
+    base_url, up, loaded = local_ai_kb.probe_server()
+    if up:
+        loaded_str = ", ".join(loaded) if loaded else "none loaded yet (on-demand)"
+        print(f"  Server:    {c('running', '1;32', use_color)} at {base_url} | loaded: {loaded_str}")
+    else:
+        print(f"  Server:    {c('stopped', '1;33', use_color)} ({base_url}, auto-starts on demand)")
+
+    kb_files = []
+    if os.path.isdir(local_ai_kb.KNOWLEDGE_DIR):
+        kb_files = sorted(
+            f
+            for f in os.listdir(local_ai_kb.KNOWLEDGE_DIR)
+            if not f.startswith(".") and f.lower() != "readme.md" and f.lower().endswith((".md", ".txt"))
+        )
+    groups, tags, _, tax_hash = local_ai_kb.load_tag_taxonomy()
+    tools_sub = os.path.join(local_ai_kb.KNOWLEDGE_DIR, "tools")
+    tool_cards = 0
+    if os.path.isdir(tools_sub):
+        tool_cards = sum(1 for f in os.listdir(tools_sub) if f.endswith(".md") and not f.startswith("."))
+    print(
+        f"  Knowledge: {local_ai_kb.KNOWLEDGE_DIR} ({', '.join(kb_files) or 'none'}) | "
+        f"{tool_cards} tool cards | taxonomy: {len(groups)} groups, {len(tags)} tags"
+    )
+
+    if shutil.which("tesseract"):
+        print(f"  OCR:       {c('tesseract installed', '1;32', use_color)} (scanned PDFs/images supported)")
+    else:
+        print(
+            f"  OCR:       {c('tesseract missing', '1;33', use_color)} "
+            f"(install for scanned PDFs: {local_ai_kb.ocr_install_hint()})"
+        )
+    print()
+
+    folders = list(local_ai_kb.load_server_config()["default_folders"])
+    for d in extra_dirs:
+        if d not in folders:
+            folders.append(d)
+
+    tags_map, ocr_map = load_db_maps()
+    folder_rows = [scan_folder(d, tags_map, ocr_map, tax_hash) for d in folders]
+    print_table(
+        ["Folder (depth<=4)", "Docs", "Tagged", "Untagged/Stale", "Needs OCR", "Recommended Action"],
+        folder_rows,
+        use_color,
+    )
+
+
+if __name__ == "__main__":
+    main()

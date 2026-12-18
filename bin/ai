@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Quick terminal AI Q&A backed by the local llama.cpp router service."""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+SYSTEM_PROMPT = (
+    "You are a concise terminal assistant. "
+    "Answer directly and briefly without unnecessary fluff."
+)
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: ai [-t|--think] [-k|--kb] [--no-kb] [--tag TAG] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
+        "\n"
+        "Ask a quick question using the local llama.cpp server\n"
+        "(auto-starts `llama service start` if not running).\n"
+        "Automatically uses relevant notes from ~/.config/ai-knowledge/.\n"
+        "\n"
+        "Options:\n"
+        "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
+        "      --tag TAG       Answer using cached files tagged with TAG (from aitag)\n"
+        "      --group GROUP   Answer using cached files in GROUP (from aitag)\n"
+        "  -d, --dir DIR       Restrict --tag/--group lookup to files under DIR\n"
+        "  -t, --think         Enable reasoning/thinking output\n"
+        "  -k, --kb            Force-include internal knowledge summary\n"
+        "      --no-kb         Disable internal knowledge lookup\n"
+        "  -h, --help          Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> dict:
+    opts = {
+        "think": False,
+        "force_kb": False,
+        "use_kb": True,
+        "tags": [],
+        "group": None,
+        "dir": None,
+        "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg in ("-t", "--think"):
+            opts["think"] = True
+            i += 1
+        elif arg in ("-k", "--kb"):
+            opts["force_kb"] = True
+            i += 1
+        elif arg == "--no-kb":
+            opts["use_kb"] = False
+            i += 1
+        elif arg == "--tag":
+            if i + 1 >= len(argv):
+                print("Error: --tag requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["tags"].extend(t.strip().lower() for t in argv[i + 1].split(",") if t.strip())
+            i += 2
+        elif arg.startswith("--tag="):
+            opts["tags"].extend(t.strip().lower() for t in arg.split("=", 1)[1].split(",") if t.strip())
+            i += 1
+        elif arg == "--group":
+            if i + 1 >= len(argv):
+                print("Error: --group requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["group"] = argv[i + 1].strip().lower().removeprefix("group:")
+            i += 2
+        elif arg.startswith("--group="):
+            opts["group"] = arg.split("=", 1)[1].strip().lower().removeprefix("group:")
+            i += 1
+        elif arg in ("-d", "--dir"):
+            if i + 1 >= len(argv):
+                print("Error: --dir requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["dir"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--dir="):
+            opts["dir"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg in ("-m", "--model"):
+            if i + 1 >= len(argv):
+                print("Error: --model requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["model"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--model="):
+            opts["model"] = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("-m="):
+            opts["model"] = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"Error: unknown option '{arg}' (use -- before prompt)", file=sys.stderr)
+            sys.exit(2)
+
+    pos_prompt = " ".join(argv[i:]).strip()
+    stdin_text = ""
+    if not sys.stdin.isatty():
+        stdin_text = sys.stdin.read().strip()
+
+    prompt = f"{pos_prompt}\n\n{stdin_text}" if (pos_prompt and stdin_text) else (pos_prompt or stdin_text)
+    if not prompt:
+        usage(sys.stderr)
+        sys.exit(1)
+
+    opts["prompt"] = prompt
+    return opts
+
+
+def load_tagged_files_context(
+    prompt: str,
+    tags: list[str],
+    group: str | None,
+    scope_dir: str | None,
+    max_files: int = 3,
+    max_total_chars: int = 2800,
+) -> tuple[str, list[str]]:
+    if not os.path.isfile(local_ai_kb.CACHE_DB):
+        print("Error: no tagged files indexed yet. Run 'aitag <folder>' first.", file=sys.stderr)
+        sys.exit(1)
+
+    conn = local_ai_kb.open_index_db(readonly=True)
+    try:
+        has_tables = (
+            conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('files', 'file_tags')"
+            ).fetchone()[0]
+            == 2
+        )
+        if not has_tables:
+            print("Error: no tagged files indexed yet. Run 'aitag <folder>' first.", file=sys.stderr)
+            sys.exit(1)
+
+        rows = conn.execute(
+            """
+            SELECT ft.path, ft.group_name, ft.tags_json, f.text
+            FROM file_tags ft
+            JOIN files f ON ft.path = f.path
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    abs_scope = os.path.abspath(os.path.expanduser(scope_dir)) if scope_dir else None
+    req_tags = set(tags)
+    candidates: list[dict] = []
+
+    for path, grp, tags_json, text in rows:
+        if not os.path.isfile(path):
+            continue
+        if abs_scope:
+            norm_p = os.path.abspath(path)
+            if norm_p != abs_scope and not norm_p.startswith(abs_scope.rstrip(os.sep) + os.sep):
+                continue
+        if group and (grp or "").lower() != group:
+            continue
+        try:
+            file_tags = {
+                str(t["tag"]).lower()
+                for t in json.loads(tags_json)
+                if isinstance(t, dict) and t.get("tag")
+            }
+        except ValueError:
+            file_tags = set()
+        if req_tags and not (req_tags & file_tags):
+            continue
+        if not (text or "").strip():
+            continue
+        candidates.append({"path": path, "group": grp, "tags": sorted(file_tags), "text": text})
+
+    if not candidates:
+        filters = []
+        if group:
+            filters.append(f"group={group}")
+        if tags:
+            filters.append(f"tag={','.join(tags)}")
+        if abs_scope:
+            filters.append(f"dir={abs_scope}")
+        print(f"Error: no cached tagged files found matching {' '.join(filters)}.", file=sys.stderr)
+        sys.exit(1)
+
+    q_words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", prompt)]
+
+    def score_doc(doc: dict) -> int:
+        name_l = os.path.basename(doc["path"]).lower()
+        txt_l = doc["text"].lower()
+        return sum((3 if w in name_l else 0) + (2 if w in txt_l else 0) for w in set(q_words))
+
+    candidates.sort(key=score_doc, reverse=True)
+    selected = candidates[:max_files]
+
+    per_file_budget = max(400, max_total_chars // len(selected))
+    sections: list[str] = []
+    used_names: list[str] = []
+    remaining = max_total_chars
+
+    for doc in selected:
+        if remaining <= 0:
+            break
+        budget = min(per_file_budget, remaining)
+        txt = re.sub(r"[ \t]+", " ", doc["text"]).strip()
+        txt_l = txt.lower()
+        best_idx = 0
+        for w in q_words:
+            idx = txt_l.find(w)
+            if idx != -1:
+                best_idx = max(0, idx - 180)
+                break
+        excerpt = txt[best_idx : best_idx + budget].strip()
+        bname = os.path.basename(doc["path"])
+        used_names.append(bname)
+        sections.append(f"--- {bname} ---\n{excerpt}")
+        remaining -= len(excerpt)
+
+    return "\n\n".join(sections), used_names
+
+
+def stream_chat(
+    base_url: str,
+    model_id: str,
+    prompt: str,
+    think: bool,
+    kb_text: str = "",
+    file_context: str = "",
+) -> None:
+    sys_content = SYSTEM_PROMPT
+    if kb_text:
+        sys_content += f"\n\nInternal knowledge (use if relevant to the user's question):\n{kb_text}"
+    if file_context:
+        sys_content += (
+            "\n\nTagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
+            f"{file_context}"
+        )
+    payload: dict = {
+        "model": model_id,
+        "stream": True,
+        "messages": [
+            {"role": "system", "content": sys_content},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    if not think:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    started_content = False
+    in_reasoning = False
+    ended_with_newline = False
+    use_dim = sys.stderr.isatty()
+
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line or line.startswith(":") or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except ValueError:
+                    continue
+
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+
+                reasoning = delta.get("reasoning_content")
+                if think and reasoning:
+                    if not in_reasoning:
+                        in_reasoning = True
+                        if use_dim:
+                            sys.stderr.write("\033[2m")
+                    sys.stderr.write(reasoning)
+                    sys.stderr.flush()
+
+                content = delta.get("content")
+                if content:
+                    if in_reasoning:
+                        in_reasoning = False
+                        if use_dim:
+                            sys.stderr.write("\033[0m")
+                        sys.stderr.write("\n")
+                        sys.stderr.flush()
+
+                    if not started_content:
+                        content = content.lstrip()
+                        if not content:
+                            continue
+                        started_content = True
+
+                    sys.stdout.write(content)
+                    sys.stdout.flush()
+                    ended_with_newline = content.endswith("\n")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace").strip()
+        print(f"Error: HTTP {e.code} from llama.cpp server: {body}", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        print(f"Error: request to llama.cpp server failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if in_reasoning:
+        if use_dim:
+            sys.stderr.write("\033[0m")
+        sys.stderr.write("\n")
+        sys.stderr.flush()
+
+    if started_content and not ended_with_newline:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
+def main() -> None:
+    try:
+        opts = parse_args(sys.argv[1:])
+        base_url, models = local_ai_kb.ensure_server()
+        model_id, model_info = local_ai_kb.pick_best_text_model(models, opts["model"])
+
+        status_val = ((model_info or {}).get("status") or {}).get("value")
+        if model_info is not None and status_val != "loaded":
+            print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
+        kb_text = ""
+        if opts["use_kb"]:
+            kb_text = local_ai_kb.load_knowledge(
+                opts["prompt"],
+                always_files=(),
+                max_matched_chars=1200,
+                include_all_summary=opts["force_kb"],
+            )
+
+        file_context = ""
+        if opts["tags"] or opts["group"]:
+            file_context, used_names = load_tagged_files_context(
+                opts["prompt"], opts["tags"], opts["group"], opts["dir"]
+            )
+            print(f"(using {', '.join(used_names)})", file=sys.stderr, flush=True)
+
+        stream_chat(base_url, model_id, opts["prompt"], opts["think"], kb_text, file_context)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

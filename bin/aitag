@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Classify and tag local files/PDFs using the Laya decision model (/v1/systemone)."""
+
+import glob
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.expanduser("~/.local/lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import local_ai_kb
+
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_TEXT_CHARS = 65536
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".cache",
+    "target",
+    "build",
+    "dist",
+}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+OFFICE_EXTS = {".docx", ".odt", ".rtf", ".epub"}
+TEXT_EXTS = {
+    ".txt", ".md", ".org", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml",
+    ".ini", ".conf", ".log", ".html", ".htm", ".xml", ".py", ".js", ".ts",
+    ".tsx", ".jsx", ".sh", ".fish", ".rs", ".go", ".c", ".h", ".cpp", ".java",
+    ".rb", ".sql", ".tex",
+}
+
+
+class SystemOneError(Exception):
+    """Raised when a /v1/systemone call fails for a single file."""
+
+
+def usage(file=sys.stdout) -> None:
+    print(
+        "Usage: aitag [options] [path]\n"
+        "\n"
+        "Classify and tag files/PDFs locally using the Laya decision model\n"
+        "and taxonomy in ~/.config/ai-knowledge/tags.md.\n"
+        "\n"
+        "Options:\n"
+        "      --dry-run             Classify and print without writing SQLite or xattrs\n"
+        "      --no-xattr            Write SQLite cache only; skip user.xdg.tags xattrs\n"
+        "      --retag               Ignore cached tags and re-classify\n"
+        "      --threshold FLOAT     noul probability threshold for tags (default: 0.50)\n"
+        "      --min-group-conf F    Min group probability (default: 0.35)\n"
+        "      --max-depth N         Max directory recursion depth (default: 4)\n"
+        "      --list                List existing tags/groups under path (no model call)\n"
+        "      --find TAG_OR_GROUP   Find files matching a tag or group (no model call)\n"
+        "      --clear               Remove user.xdg.tags xattrs and SQLite tags under path\n"
+        "  -m, --model MODEL         Override decision model (or set LLAMA_DECISION_MODEL)\n"
+        "  -v, --verbose             Show raw group/tag scores\n"
+        "  -h, --help                Show this help message",
+        file=file,
+    )
+
+
+def parse_args(argv: list[str]) -> dict:
+    opts = {
+        "path": ".",
+        "dry_run": False,
+        "no_xattr": False,
+        "retag": False,
+        "threshold": 0.50,
+        "min_group_conf": 0.35,
+        "max_depth": 4,
+        "list_mode": False,
+        "find": None,
+        "clear": False,
+        "model": os.environ.get("LLAMA_DECISION_MODEL"),
+        "verbose": False,
+    }
+    positional: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            positional.extend(argv[i + 1 :])
+            break
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+            i += 1
+            continue
+        if arg in ("-h", "--help"):
+            usage(sys.stdout)
+            sys.exit(0)
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+            i += 1
+        elif arg == "--no-xattr":
+            opts["no_xattr"] = True
+            i += 1
+        elif arg == "--retag":
+            opts["retag"] = True
+            i += 1
+        elif arg == "--list":
+            opts["list_mode"] = True
+            i += 1
+        elif arg == "--clear":
+            opts["clear"] = True
+            i += 1
+        elif arg in ("-v", "--verbose"):
+            opts["verbose"] = True
+            i += 1
+        elif arg == "--threshold":
+            opts["threshold"] = float(argv[i + 1])
+            i += 2
+        elif arg.startswith("--threshold="):
+            opts["threshold"] = float(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--min-group-conf":
+            opts["min_group_conf"] = float(argv[i + 1])
+            i += 2
+        elif arg.startswith("--min-group-conf="):
+            opts["min_group_conf"] = float(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--max-depth":
+            opts["max_depth"] = max(0, int(argv[i + 1]))
+            i += 2
+        elif arg.startswith("--max-depth="):
+            opts["max_depth"] = max(0, int(arg.split("=", 1)[1]))
+            i += 1
+        elif arg == "--find":
+            if i + 1 >= len(argv):
+                print("Error: --find requires a tag or group name", file=sys.stderr)
+                sys.exit(2)
+            opts["find"] = argv[i + 1].strip()
+            i += 2
+        elif arg.startswith("--find="):
+            opts["find"] = arg.split("=", 1)[1].strip()
+            i += 1
+        elif arg in ("-m", "--model"):
+            if i + 1 >= len(argv):
+                print("Error: --model requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["model"] = argv[i + 1]
+            i += 2
+        elif arg.startswith("--model="):
+            opts["model"] = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"Error: unknown option '{arg}'", file=sys.stderr)
+            sys.exit(2)
+
+    if len(positional) > 1:
+        print("Error: expected at most one path argument", file=sys.stderr)
+        sys.exit(2)
+    if positional:
+        opts["path"] = positional[0]
+    return opts
+
+
+def run_tool(cmd: list[str], timeout: int = 10) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def extract_pdf(path: str, has_tesseract: bool, has_pdftoppm: bool) -> tuple[str, int]:
+    text = run_tool(["pdftotext", "-l", "5", "-layout", path, "-"], timeout=10)
+    if len(re.sub(r"\s+", "", text)) >= 40:
+        return text[:MAX_TEXT_CHARS], 0
+
+    if has_tesseract and has_pdftoppm:
+        with tempfile.TemporaryDirectory(prefix="aitag_ocr_") as tmpdir:
+            prefix = os.path.join(tmpdir, "page")
+            subprocess.run(
+                ["pdftoppm", "-png", "-r", "150", "-f", "1", "-l", "2", path, prefix],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+            ocr_chunks = []
+            for img in sorted(glob.glob(os.path.join(tmpdir, "page*.png"))):
+                chunk = run_tool(["tesseract", img, "stdout", "--psm", "6"], timeout=15)
+                if chunk.strip():
+                    ocr_chunks.append(chunk)
+            combined = "\n".join(ocr_chunks).strip()
+            if combined:
+                return combined[:MAX_TEXT_CHARS], 0
+
+    meta = run_tool(["pdfinfo", path], timeout=5)
+    return meta[:MAX_TEXT_CHARS], 1
+
+
+def extract_text(path: str, ext: str, has_tesseract: bool, has_pdftoppm: bool) -> tuple[str, int]:
+    if ext == ".pdf":
+        return extract_pdf(path, has_tesseract, has_pdftoppm)
+    if ext in IMAGE_EXTS:
+        if has_tesseract:
+            text = run_tool(["tesseract", path, "stdout", "--psm", "6"], timeout=15)
+            return text[:MAX_TEXT_CHARS], 0
+        return "", 1
+    if ext in OFFICE_EXTS:
+        text = run_tool(["pandoc", "-t", "plain", path], timeout=10)
+        return text[:MAX_TEXT_CHARS], 0
+    if ext in TEXT_EXTS or ext == "":
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(MAX_TEXT_CHARS)
+            if b"\x00" in raw[:1024]:
+                return "", 0
+            return raw.decode("utf-8", errors="replace"), 0
+        except OSError:
+            return "", 0
+    return "", 0
+
+
+def collect_files(target: str, max_depth: int) -> list[dict]:
+    supported = TEXT_EXTS | OFFICE_EXTS | IMAGE_EXTS | {".pdf", ""}
+    if os.path.isfile(target):
+        st = os.stat(target)
+        return [
+            {
+                "abs": target,
+                "rel": os.path.basename(target),
+                "ext": os.path.splitext(target)[1].lower(),
+                "mtime_ns": st.st_mtime_ns,
+                "size": st.st_size,
+            }
+        ]
+
+    base_depth = target.rstrip(os.sep).count(os.sep)
+    items: list[dict] = []
+    for root, dirs, files in os.walk(target):
+        cur_depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if cur_depth >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            full_path = os.path.join(root, fname)
+            try:
+                st = os.stat(full_path)
+            except OSError:
+                continue
+            if st.st_size > MAX_FILE_BYTES:
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in supported:
+                continue
+            items.append(
+                {
+                    "abs": full_path,
+                    "rel": os.path.relpath(full_path, target),
+                    "ext": ext,
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                }
+            )
+    return items
+
+
+def call_systemone(
+    base_url: str,
+    model_id: str,
+    state: str,
+    groups: dict[str, str],
+    tags: dict[str, str],
+) -> dict:
+    questions: dict[str, dict] = {}
+    if len(groups) >= 2:
+        questions["group"] = {
+            "type": "choice",
+            "instructions": "Choose the document category.",
+            "criteria": groups,
+        }
+    for key, desc in tags.items():
+        questions[f"tag__{key}"] = {
+            "type": "noul",
+            "instructions": f"Is this a {desc}?",
+        }
+
+    payload = {
+        "model": model_id,
+        "state": state,
+        "questions": questions,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/systemone",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace").strip()
+        raise SystemOneError(f"HTTP {e.code}: {body}") from e
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        raise SystemOneError(str(e)) from e
+
+
+def classify_with_retry(
+    base_url: str,
+    model_id: str,
+    text: str,
+    filename: str,
+    groups: dict[str, str],
+    tags: dict[str, str],
+) -> dict | None:
+    last_err: Exception | None = None
+    for limit in (1500, 900, 450):
+        norm_text = local_ai_kb.normalize_for_decision(text, filename=filename, max_chars=limit)
+        if len(norm_text) < 20:
+            stem = re.sub(r"[_-]+", " ", os.path.splitext(filename)[0])
+            norm_text = f"{stem}\n{norm_text}".strip()
+        if len(norm_text) < 10:
+            return None
+        try:
+            return call_systemone(base_url, model_id, norm_text, groups, tags)
+        except SystemOneError as e:
+            last_err = e
+            msg = str(e).lower()
+            if "too large" in msg or "batch size" in msg or "token" in msg or "context" in msg:
+                continue
+            raise
+    if last_err:
+        raise last_err
+    return None
+
+
+def read_stored_entry(conn: sqlite3.Connection, abs_path: str) -> tuple[str, float, list[dict]]:
+    row = conn.execute(
+        "SELECT group_name, group_conf, tags_json FROM file_tags WHERE path = ?",
+        (abs_path,),
+    ).fetchone()
+    if row:
+        try:
+            tags_list = json.loads(row[2])
+        except ValueError:
+            tags_list = []
+        return row[0], float(row[1]), tags_list
+
+    xtags = local_ai_kb.read_xattr_tags(abs_path)
+    group_name = ""
+    tags_list = []
+    for t in xtags:
+        if t.startswith("group:"):
+            group_name = t.split(":", 1)[1]
+        else:
+            tags_list.append({"tag": t, "score": 1.0})
+    return group_name, 1.0 if group_name else 0.0, tags_list
+
+
+def format_line(rel: str, group_name: str, group_conf: float, tags_list: list[dict], verbose: bool, use_color: bool) -> str:
+    grp = f"[{group_name}]" if group_name else "[untagged]"
+    grp_str = f"\033[1;34m{grp}\033[0m" if use_color else grp
+    conf_str = f" ({group_conf:.2f})" if verbose and group_name else ""
+    if tags_list:
+        t_str = (
+            ", ".join(f"{t['tag']} ({t['score']:.2f})" for t in tags_list)
+            if verbose
+            else ", ".join(t["tag"] for t in tags_list)
+        )
+        return f"{rel}  {grp_str}{conf_str}  tags: {t_str}"
+    return f"{rel}  {grp_str}{conf_str}"
+
+
+def main() -> None:
+    try:
+        opts = parse_args(sys.argv[1:])
+        target = os.path.abspath(os.path.expanduser(opts["path"]))
+        if not os.path.exists(target):
+            print(f"Error: path not found: {target}", file=sys.stderr)
+            sys.exit(1)
+
+        items = collect_files(target, opts["max_depth"])
+        use_color = sys.stdout.isatty()
+        conn = local_ai_kb.open_index_db(readonly=False)
+
+        try:
+            if opts["clear"]:
+                cleared = 0
+                for item in items:
+                    abs_p = item["abs"]
+                    local_ai_kb.clear_xattr_tags(abs_p)
+                    cur = conn.execute("DELETE FROM file_tags WHERE path = ?", (abs_p,))
+                    cleared += cur.rowcount
+                conn.commit()
+                print(f"Cleared tags for {len(items)} file(s) ({cleared} cached row(s) removed).")
+                return
+
+            if opts["list_mode"] or opts["find"]:
+                needle = (opts["find"] or "").lower().removeprefix("group:")
+                shown = 0
+                for item in items:
+                    grp, gconf, tlist = read_stored_entry(conn, item["abs"])
+                    if not grp and not tlist:
+                        continue
+                    if opts["find"]:
+                        tag_names = {t["tag"].lower() for t in tlist}
+                        if needle != grp.lower() and needle not in tag_names:
+                            continue
+                    print(format_line(item["rel"], grp, gconf, tlist, opts["verbose"], use_color))
+                    shown += 1
+                if shown == 0:
+                    print("No matching tagged files found.")
+                return
+
+            if not items:
+                print(f"No taggable files found in {target}.")
+                return
+
+            groups, tags, tag_groups, tax_hash = local_ai_kb.load_tag_taxonomy()
+            if not groups and not tags:
+                print(
+                    f"Error: no groups or tags defined in {os.path.join(local_ai_kb.KNOWLEDGE_DIR, 'tags.md')}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+            base_url, models = local_ai_kb.ensure_server()
+            model_id, model_info = local_ai_kb.pick_decision_model(models, opts["model"])
+            status_val = ((model_info or {}).get("status") or {}).get("value")
+            if model_info is not None and status_val != "loaded":
+                print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
+            has_tesseract = shutil.which("tesseract") is not None
+            has_pdftoppm = shutil.which("pdftoppm") is not None
+            ocr_ver = 1 if has_tesseract else 0
+            ocr_missing = 0
+
+            for item in items:
+                abs_p = item["abs"]
+                if not opts["retag"]:
+                    cached = conn.execute(
+                        "SELECT mtime_ns, size, taxonomy_hash, group_name, group_conf, tags_json "
+                        "FROM file_tags WHERE path = ?",
+                        (abs_p,),
+                    ).fetchone()
+                    if (
+                        cached
+                        and cached[0] == item["mtime_ns"]
+                        and cached[1] == item["size"]
+                        and cached[2] == tax_hash
+                    ):
+                        tlist = json.loads(cached[5])
+                        print(format_line(item["rel"], cached[3], float(cached[4]), tlist, opts["verbose"], use_color))
+                        continue
+
+                row = conn.execute(
+                    "SELECT mtime_ns, size, ocr_ver, text, needs_ocr FROM files WHERE path = ?",
+                    (abs_p,),
+                ).fetchone()
+                if row and row[0] == item["mtime_ns"] and row[1] == item["size"] and row[2] == ocr_ver:
+                    text, needs_ocr = row[3], int(row[4])
+                else:
+                    text, needs_ocr = extract_text(abs_p, item["ext"], has_tesseract, has_pdftoppm)
+                    if not opts["dry_run"]:
+                        conn.execute(
+                            """
+                            INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(path) DO UPDATE SET
+                                mtime_ns=excluded.mtime_ns,
+                                size=excluded.size,
+                                ocr_ver=excluded.ocr_ver,
+                                text=excluded.text,
+                                needs_ocr=excluded.needs_ocr
+                            """,
+                            (abs_p, item["mtime_ns"], item["size"], ocr_ver, text, needs_ocr),
+                        )
+                        conn.commit()
+
+                if needs_ocr:
+                    ocr_missing += 1
+
+                try:
+                    resp = classify_with_retry(
+                        base_url,
+                        model_id,
+                        text,
+                        os.path.basename(item["rel"]),
+                        groups,
+                        tags,
+                    )
+                except SystemOneError as e:
+                    print(f"Warning: {item['rel']} failed: {e}", file=sys.stderr)
+                    continue
+
+                if resp is None:
+                    print(f"{item['rel']}  [skipped: empty]")
+                    continue
+
+                answers = resp.get("answers") or {}
+                grp_ans = answers.get("group") or {}
+                raw_choice = str(grp_ans.get("choice") or "unclassified")
+                probs = grp_ans.get("probabilities") or {}
+                grp_prob = float(probs.get(raw_choice) or 0.0)
+                group_name = raw_choice if grp_prob >= opts["min_group_conf"] else "unclassified"
+
+                assigned_tags: list[dict] = []
+                for key in tags:
+                    ans = answers.get(f"tag__{key}") or {}
+                    score = float(ans.get("noul") or 0.0)
+                    if score >= opts["threshold"]:
+                        assigned_tags.append({"tag": key, "score": round(score, 4)})
+                assigned_tags.sort(key=lambda t: t["score"], reverse=True)
+
+                if assigned_tags and grp_prob < 0.50:
+                    inferred = tag_groups.get(assigned_tags[0]["tag"])
+                    if inferred:
+                        group_name = inferred
+                        grp_prob = assigned_tags[0]["score"]
+
+                if not opts["dry_run"]:
+                    conn.execute(
+                        """
+                        INSERT INTO file_tags (path, mtime_ns, size, taxonomy_hash, group_name, group_conf, tags_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(path) DO UPDATE SET
+                            mtime_ns=excluded.mtime_ns,
+                            size=excluded.size,
+                            taxonomy_hash=excluded.taxonomy_hash,
+                            group_name=excluded.group_name,
+                            group_conf=excluded.group_conf,
+                            tags_json=excluded.tags_json
+                        """,
+                        (
+                            abs_p,
+                            item["mtime_ns"],
+                            item["size"],
+                            tax_hash,
+                            group_name,
+                            round(grp_prob, 4),
+                            json.dumps(assigned_tags),
+                        ),
+                    )
+                    if not opts["no_xattr"]:
+                        xattr_vals = ([f"group:{group_name}"] if group_name != "unclassified" else []) + [
+                            t["tag"] for t in assigned_tags
+                        ]
+                        local_ai_kb.write_xattr_tags(abs_p, xattr_vals)
+                    conn.commit()
+
+                print(format_line(item["rel"], group_name, grp_prob, assigned_tags, opts["verbose"], use_color))
+
+            if ocr_missing and not has_tesseract:
+                print(
+                    f"Note: {ocr_missing} scanned PDF/image file(s) had no text layer; "
+                    f"{local_ai_kb.ocr_install_hint()} to enable OCR.",
+                    file=sys.stderr,
+                )
+        finally:
+            conn.close()
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
