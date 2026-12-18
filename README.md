@@ -1,8 +1,10 @@
 # local-ai-toolkit
 
-**100% local, private terminal AI tools powered by `llama.cpp`** — designed to be installed and tuned for your specific hardware, OS, shell, and workflow by your coding agent.
+**Food for your coding agent (Codex, Claude Code, Antigravity / AGY, OpenCode)** — feed this repo to your agent and it will **interactively set up and tune** your own small, 100% local terminal AI toolkit for your exact hardware, OS, and shell.
 
-No cloud APIs, no subscriptions, and no hardcoded machine flags.
+🌐 **GitHub Page:** https://dmytroportianka.github.io/local-ai-toolkit/
+
+Built for **privacy** (sensitive PDFs, IDs, tax docs never leave `127.0.0.1`), **remote/offline locations** (flights, trains, zero Wi-Fi), and everyday terminal speed — with no cloud APIs, no subscriptions, and no hardcoded machine flags.
 
 ## What's Included
 
