@@ -240,8 +240,8 @@
       <div class="badge">Food for Your Coding Agent · Codex · Claude Code · AGY · OpenCode</div>
       <h1>Feed This Repo to Your Coding Agent.<br /><span>Get Your Own Local AI Setup.</span></h1>
       <p class="subtitle">
-        <code>local-ai-toolkit</code> is not a rigid one-size-fits-all dotfile dump. It is a battle-tested
-        wizard (<code>SETUP.md</code>) and portable toolkit designed for your coding agent to
+        <code>local-ai-toolkit</code> is not a rigid one-size-fits-all dotfile dump. It is a
+        setup wizard (<code>SETUP.md</code>) and portable toolkit designed for your coding agent to
         <strong>interactively install, benchmark, and tune</strong> a small private AI setup on your own machine —
         for sensitive documents, remote/offline locations, or everyday terminal speed.
       </p>
@@ -279,8 +279,8 @@
       <p class="section-lead">Cloud models are great for heavy reasoning, but a small local setup shines where cloud tools don't fit.</p>
       <div class="grid-2">
         <div class="card">
-          <h3>100% Private by Design</h3>
-          <p>Search, tag, and ask questions about driver licenses, tax forms (W-2/1099), bank statements, or medical PDFs. Everything stays on <code>127.0.0.1</code>.</p>
+          <h3>Local-First &amp; Loopback-Enforced</h3>
+          <p>Search, tag, and ask questions about driver licenses, tax forms (W-2/1099), bank statements, or medical PDFs. The toolkit refuses non-loopback hosts by default (override only via <code>LOCAL_AI_ALLOW_REMOTE=1</code>).</p>
         </div>
         <div class="card">
           <h3>Remote &amp; Offline Ready</h3>
@@ -291,8 +291,8 @@
           <p>The wizard benchmarks CPU vs. GPU on your laptop/desktop, sizes models for your RAM/VRAM, and learns your own favorite tools from your <code>fish</code>/<code>zsh</code>/<code>bash</code> history.</p>
         </div>
         <div class="card">
-          <h3>Extensible Markdown Knowledge</h3>
-          <p>Drop plain <code>.md</code> notes, workflows, and tag taxonomies into <code>~/.config/ai-knowledge/</code> — no vector DB needed, and zero token overhead on unrelated queries.</p>
+          <h3>Selective Markdown Knowledge</h3>
+          <p>Drop plain <code>.md</code> notes, workflows, and tag taxonomies into <code>~/.config/ai-knowledge/</code> — no vector DB needed, and unmatched notes are skipped on unrelated queries.</p>
         </div>
       </div>
     </section>
@@ -325,7 +325,7 @@
 
     <section>
       <h2>The 7 Local Commands</h2>
-      <p class="section-lead">Powered by <code>llama.cpp</code> router mode — a local text model + <code>Laya</code> calibrated decision model (<code>/v1/systemone</code>).</p>
+      <p class="section-lead">Powered by <code>llama.cpp</code> router mode — a local text model + <code>Laya</code> decision model (<code>/v1/systemone</code>).</p>
       <div class="cmd-grid">
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">ai</span><span class="cmd-model">Text LLM</span></div>
@@ -349,7 +349,7 @@
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM</span></div>
-          <p>Safely distills <code>--help</code>, <code>man</code>, and shell history into compact Markdown tool cards.</p>
+          <p>Reads <code>man</code>, package metadata, and script headers (<code>--exec-help</code> opt-in) into Markdown tool cards.</p>
           <div class="cmd-ex">ailearn --from-history 12</div>
         </div>
         <div class="cmd-card">

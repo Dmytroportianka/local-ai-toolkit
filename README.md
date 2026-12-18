@@ -4,7 +4,7 @@
 
 🌐 **GitHub Page:** https://dmytroportianka.github.io/local-ai-toolkit/
 
-Built for **privacy** (sensitive PDFs, IDs, tax docs never leave `127.0.0.1`), **remote/offline locations** (flights, trains, zero Wi-Fi), and everyday terminal speed — with no cloud APIs, no subscriptions, and no hardcoded machine flags.
+Built for **local-first privacy** (loopback-enforced `127.0.0.1` / `::1` / `localhost` by default; non-loopback hosts are refused unless `LOCAL_AI_ALLOW_REMOTE=1`), **remote/offline locations** (flights, trains, zero Wi-Fi), and everyday terminal speed — with no cloud APIs, no subscriptions, and no hardcoded machine flags.
 
 ## What's Included
 
@@ -14,7 +14,7 @@ Built for **privacy** (sensitive PDFs, IDs, tax docs never leave `127.0.0.1`), *
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
-| `ailearn` | Local text LLM | Safely inspect binaries/scripts (`--help`, `man`, shell history) into Markdown tool cards |
+| `ailearn` | Local text LLM | Reads `man`, package info, and script headers (passive by default; `--exec-help` opt-in) into Markdown tool cards |
 | `aihelp` | *(instant, no LLM)* | Cheat sheet, reindex maintenance table, and live `llama.cpp` + folder status |
 | `opencode-local` | Local text LLM | Launch OpenCode strictly against your local `llama.cpp` server (`--standalone`) |
 
@@ -47,8 +47,15 @@ local-ai-toolkit/
 └── templates/       # Clean starter templates for ~/.config/ai-knowledge/
 ```
 
-## Privacy
+## Security, Privacy & Testing
 
-- All inference runs locally via `llama.cpp` (`127.0.0.1`).
-- Personal notes, folder maps, tool cards, and tag taxonomies live in `~/.config/ai-knowledge/` (never inside this repo).
-- Text extraction cache and tags live in `~/.cache/aisearch/index.sqlite` (WAL mode) and optional Linux `user.xdg.tags` extended attributes.
+- **Loopback enforced by default**: `lib/local_ai_kb.py` validates `host` in `~/.config/llama.cpp/service.json` and `--host` in `~/.config/ai-knowledge/server.json` against loopback addresses (`127.0.0.1`, `::1`, `localhost`), refusing non-loopback endpoints unless `LOCAL_AI_ALLOW_REMOTE=1` is explicitly set.
+- **Passive tool inspection**: `ailearn` only reads script headers, package metadata, and `man` pages by default. Running `<binary> --help` requires explicit `--exec-help` (3s timeout, not a sandbox).
+- **Confirmation before execution**: `aicmd` never executes generated or edited commands without explicit confirmation, and applies heuristic destructive-command warnings (not a security boundary).
+- **Local storage**: Personal notes, folder maps, tool cards, and tag taxonomies live in `~/.config/ai-knowledge/`; extraction cache and tags live in `~/.cache/aisearch/index.sqlite` (WAL mode) and optional Linux `user.xdg.tags` extended attributes.
+
+### Run Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```

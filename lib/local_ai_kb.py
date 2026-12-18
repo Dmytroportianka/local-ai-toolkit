@@ -2,6 +2,7 @@
 
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -84,16 +85,56 @@ def load_server_config() -> dict:
     return cfg
 
 
-def read_service_base_url() -> str:
+def is_loopback_host(host: str) -> bool:
+    h = host.strip()
+    if not h:
+        return False
+    if h.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_host(host: str, allow_remote: bool | None = None) -> str:
+    if allow_remote is None:
+        allow_remote = os.environ.get("LOCAL_AI_ALLOW_REMOTE") == "1"
+    h = host.strip()
+    if not allow_remote and not is_loopback_host(h):
+        raise ValueError(
+            f"Refusing non-loopback llama.cpp host '{h}' "
+            "(set LOCAL_AI_ALLOW_REMOTE=1 to override)."
+        )
+    return h
+
+
+def validate_service_args(args: list[str], allow_remote: bool | None = None) -> None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--host" and i + 1 < len(args):
+            validate_host(args[i + 1], allow_remote=allow_remote)
+            i += 2
+            continue
+        if arg.startswith("--host="):
+            validate_host(arg.split("=", 1)[1], allow_remote=allow_remote)
+        i += 1
+
+
+def read_service_base_url(allow_remote: bool | None = None) -> str:
     host = DEFAULT_HOST
     port = DEFAULT_PORT
     try:
         with open(SERVICE_JSON, "r", encoding="utf-8") as f:
             data = json.load(f)
-        host = data.get("host") or host
+        host = str(data.get("host") or host)
         port = int(data.get("port") or port)
     except (OSError, ValueError, TypeError):
         pass
+    host = validate_host(host, allow_remote=allow_remote)
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     return f"http://{host}:{port}"
 
 
@@ -110,7 +151,10 @@ def fetch_models(base_url: str, timeout: float = 2.0) -> list[dict] | None:
 
 
 def probe_server(timeout: float = 0.5) -> tuple[str, bool, list[str]]:
-    base_url = read_service_base_url()
+    try:
+        base_url = read_service_base_url()
+    except ValueError as e:
+        return str(e), False, []
     models = fetch_models(base_url, timeout=timeout)
     if models is None:
         return base_url, False, []
@@ -123,7 +167,14 @@ def probe_server(timeout: float = 0.5) -> tuple[str, bool, list[str]]:
 
 
 def ensure_server() -> tuple[str, list[dict]]:
-    base_url = read_service_base_url()
+    try:
+        base_url = read_service_base_url()
+        service_args = load_server_config()["llama_service_args"]
+        validate_service_args(service_args)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
     models = fetch_models(base_url, timeout=2.0)
     if models is not None:
         return base_url, models
@@ -133,7 +184,6 @@ def ensure_server() -> tuple[str, list[dict]]:
         print("Error: 'llama' binary not found in PATH or ~/.local/bin/llama", file=sys.stderr)
         sys.exit(1)
 
-    service_args = load_server_config()["llama_service_args"]
     print("Starting llama.cpp server...", file=sys.stderr, flush=True)
     proc = subprocess.run(
         [llama_bin, "service", "start", *service_args],

@@ -45,6 +45,7 @@ def usage(file=sys.stdout) -> None:
         "Options:\n"
         "      --sync [dir...]       Scan ~/.local/bin & ~/.bun/bin (or dirs) for new tools\n"
         "      --from-history [N]    Learn top N recently used commands from shell history (default: 10)\n"
+        "      --exec-help           Also run '<tool> --help' with a 3s timeout (executes binary; not a sandbox)\n"
         "      --list                List all saved tool cards\n"
         "      --dry-run             Print generated Markdown without writing files\n"
         "      --force               Overwrite existing tool cards\n"
@@ -58,6 +59,7 @@ def parse_args(argv: list[str]) -> dict:
     opts = {
         "sync": False,
         "from_history": None,
+        "exec_help": False,
         "list_mode": False,
         "dry_run": False,
         "force": False,
@@ -89,6 +91,9 @@ def parse_args(argv: list[str]) -> dict:
                 i += 1
         elif arg.startswith("--from-history="):
             opts["from_history"] = max(1, int(arg.split("=", 1)[1]))
+            i += 1
+        elif arg == "--exec-help":
+            opts["exec_help"] = True
             i += 1
         elif arg == "--list":
             opts["list_mode"] = True
@@ -140,7 +145,7 @@ def safe_run(cmd: list[str], timeout: int = 3) -> str:
         return ""
 
 
-def extract_tool_docs(name: str, bin_path: str) -> str:
+def extract_tool_docs(name: str, bin_path: str, exec_help: bool = False) -> str:
     chunks: list[str] = []
 
     try:
@@ -170,14 +175,20 @@ def extract_tool_docs(name: str, bin_path: str) -> str:
             desc_lines = [ln for ln in dpkg.splitlines() if ln.startswith(("Package:", "Description:"))]
             if desc_lines:
                 chunks.append("Package info:\n" + "\n".join(desc_lines))
+    elif shutil.which("brew"):
+        brew = safe_run(["brew", "info", "--formula", name], timeout=2)
+        if brew:
+            chunks.append("Package info:\n" + "\n".join(brew.splitlines()[:5]))
 
-    help_out = safe_run([bin_path, "--help"], timeout=3)
-    if not help_out or len(help_out) < 20:
-        alt = safe_run([bin_path, "-h"], timeout=3)
-        if len(alt) > len(help_out):
-            help_out = alt
-    if help_out:
-        chunks.append(f"Help output:\n{help_out[:1800]}")
+    help_out = ""
+    if exec_help:
+        help_out = safe_run([bin_path, "--help"], timeout=3)
+        if not help_out or len(help_out) < 20:
+            alt = safe_run([bin_path, "-h"], timeout=3)
+            if len(alt) > len(help_out):
+                help_out = alt
+        if help_out:
+            chunks.append(f"Help output:\n{help_out[:1800]}")
 
     if not help_out:
         man_out = safe_run(["man", "-P", "cat", "1", name], timeout=3)
@@ -363,9 +374,10 @@ def main() -> None:
                 if not opts["sync"]:
                     print(f"{name}: already exists ({card_path}); use --force to overwrite.")
                 continue
-            raw_docs = extract_tool_docs(name, path)
+            raw_docs = extract_tool_docs(name, path, exec_help=opts["exec_help"])
             if not raw_docs:
-                print(f"Warning: no help/man/header docs extracted for '{name}', skipping.", file=sys.stderr)
+                hint = "" if opts["exec_help"] else " (pass --exec-help to run --help)"
+                print(f"Warning: no passive docs extracted for '{name}'{hint}, skipping.", file=sys.stderr)
                 continue
             to_learn.append((name, card_path, raw_docs))
 

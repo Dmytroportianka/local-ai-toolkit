@@ -44,7 +44,7 @@ Recommend and download (`llama download <hf-repo>`) models appropriate for the u
 | :--- | :--- | :--- |
 | CPU-only / 8–16 GB RAM | `ggml-org/Qwen3-4B-GGUF:Q4_K_M` | Fast on CPU (~6–10 tok/s), great for Q&A, `aicmd`, `aisearch` |
 | Apple Silicon 16–32 GB / 8–16 GB VRAM | 7B–14B `Q4_K_M` (e.g. Qwen3-8B / Qwen2.5-Coder-7B) | Strong tool & coding quality |
-| 24 GB+ VRAM / 64 GB+ Unified RAM | 14B–32B `Q4_K_M` | Near-cloud quality locally |
+| 24 GB+ VRAM / 64 GB+ Unified RAM | 14B–32B `Q4_K_M` | Strongest local quality & reasoning |
 
 For **`aitag`** (fast single-pass classification & multi-tagging via `/v1/systemone`):
 - Download `ggml-org/Laya-GGUF:Q8_0` (~430 MB, `output_modalities: ["decisions"]`).
@@ -100,7 +100,7 @@ For **`aitag`** (fast single-pass classification & multi-tagging via `/v1/system
 
 1. **Customize `ways-of-work.md`, `folders.md`, and `tags.md`** for the user's OS, package manager, shell, and personal folders.
 2. **Generate tool cards from the user's own environment**:
-   - Run `ailearn --from-history 12` to learn the top commands from their `fish`/`zsh`/`bash` history.
+   - Run `ailearn --from-history 12` (passive by default: reads `man`, package metadata, and script headers; add `--exec-help` only for trusted tools that lack `man` pages).
    - Run `ailearn --sync` to learn custom scripts in `~/.local/bin` / `~/.bun/bin`.
 
 ---
@@ -129,4 +129,6 @@ Run all of these checks before reporting completion (and clean up temp test file
 3. **SQLite concurrency**: `aitag` / `aisearch` / `ai` share `~/.cache/aisearch/index.sqlite`. Always use `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=30000`, and commit `INSERT INTO files` **before** making HTTP calls to `llama.cpp`.
 4. **OpenCode background service**: `opencode` ignores `OPENCODE_CONFIG_CONTENT` unless `--standalone` is passed.
 5. **Leading-flag CLI parsing**: Never use `argparse` across the whole prompt in `ai`/`aicmd`/`aisearch`; stop flag parsing at the first non-`-` argument so `ai what does rm -rf do` works unquoted.
-6. **Headless `--help` extraction**: `ailearn` runs with `DISPLAY=""`, `WAYLAND_DISPLAY=""`, `stdin=DEVNULL`, and `timeout=3s` so GUI binaries never pop windows or hang.
+6. **Passive-by-default doc extraction**: `ailearn` reads script headers, package metadata, and `man` pages by default; `--exec-help` is explicit opt-in with `DISPLAY=""`, `WAYLAND_DISPLAY=""`, `stdin=DEVNULL`, and a 3s timeout (not a sandbox).
+7. **Loopback enforcement**: `lib/local_ai_kb.py` refuses non-loopback `llama.cpp` hosts unless `LOCAL_AI_ALLOW_REMOTE=1` is set.
+8. **Laya thresholds**: `aitag` defaults (`--threshold 0.50`, `--min-group-conf 0.35`) are heuristic starting points — tune them on your own documents if needed.
