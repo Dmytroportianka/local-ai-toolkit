@@ -2,6 +2,8 @@
 
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import tempfile
 import unittest
@@ -63,6 +65,121 @@ class TestAiCli(unittest.TestCase):
             opts_short_auto = ai_mod.parse_args(["-a", "what", "keyboard", "do", "I", "use?"])
             self.assertTrue(opts_short_auto["auto_tag"])
             self.assertEqual(opts_short_auto["prompt"], "what keyboard do I use?")
+
+    def test_reply_and_history_flag_parsing(self) -> None:
+        with mock.patch("sys.stdin.isatty", return_value=True):
+            opts_r = ai_mod.parse_args(["-r", "52U", "what", "does", "ls", "-la", "do"])
+            self.assertEqual(opts_r["reply_to"], "52u")
+            self.assertEqual(opts_r["prompt"], "what does ls -la do")
+
+            opts_req = ai_mod.parse_args(["--reply=AbC", "tell", "me", "more"])
+            self.assertEqual(opts_req["reply_to"], "abc")
+            self.assertEqual(opts_req["prompt"], "tell me more")
+
+            opts_hist = ai_mod.parse_args(["--history"])
+            self.assertTrue(opts_hist["show_history"])
+            self.assertEqual(opts_hist["prompt"], "")
+
+            with self.assertRaises(SystemExit) as ctx:
+                ai_mod.parse_args(["-r"])
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_main_saves_sqid_replies_chains_prunes_and_lists_history(self) -> None:
+        def make_sse_response(text: str):
+            payload = json.dumps({"choices": [{"delta": {"content": text}}]}).encode("utf-8")
+            lines = [b"data: " + payload + b"\n", b"data: [DONE]\n"]
+            cm = mock.MagicMock()
+            cm.__enter__.return_value = iter(lines)
+            cm.__exit__.return_value = False
+            return cm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.sqlite")
+            orig_db = ai_mod.local_ai_kb.AI_HISTORY_DB
+            ai_mod.local_ai_kb.AI_HISTORY_DB = db_path
+            try:
+                # Seed an expired entry (> 24h old) to verify startup pruning
+                expired_id = ai_mod.local_ai_kb.save_ai_history(
+                    "old question",
+                    "old answer",
+                    now=ai_mod.time.time() - 90000,
+                )
+
+                # First question -> prunes expired, streams answer, prints (id: <sqid>) on stderr
+                stdout1 = io.StringIO()
+                stderr1 = io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:9931", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "pick_best_text_model", return_value=("test-model", None)),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_knowledge", return_value=""),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_obsidian_notes", return_value=("", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "urlopen_local", return_value=make_sse_response("Mount Everest.")),
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stdout", stdout1),
+                    mock.patch("sys.stderr", stderr1),
+                    mock.patch("sys.argv", ["ai", "tallest", "mountain"]),
+                ):
+                    ai_mod.main()
+
+                self.assertEqual(stdout1.getvalue().strip(), "Mount Everest.")
+                self.assertRegex(stderr1.getvalue().strip(), r"^\(id: [a-z0-9]{3,}\)$")
+                sqid1 = stderr1.getvalue().strip().removeprefix("(id: ").removesuffix(")")
+                self.assertIsNone(ai_mod.local_ai_kb.get_ai_history_chain(expired_id))
+
+                # Follow-up question with -r <sqid1>
+                captured_requests = []
+
+                def fake_urlopen(req, timeout=120):
+                    captured_requests.append(json.loads(req.data.decode("utf-8")))
+                    return make_sse_response("Nepal and China.")
+
+                stdout2 = io.StringIO()
+                stderr2 = io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:9931", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "pick_best_text_model", return_value=("test-model", None)),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_knowledge", return_value=""),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_obsidian_notes", return_value=("", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "urlopen_local", side_effect=fake_urlopen),
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stdout", stdout2),
+                    mock.patch("sys.stderr", stderr2),
+                    mock.patch("sys.argv", ["ai", "-r", sqid1, "which", "countries?"]),
+                ):
+                    ai_mod.main()
+
+                self.assertEqual(stdout2.getvalue().strip(), "Nepal and China.")
+                msgs = captured_requests[0]["messages"]
+                self.assertEqual(msgs[1], {"role": "user", "content": "tallest mountain"})
+                self.assertEqual(msgs[2], {"role": "assistant", "content": "Mount Everest."})
+                self.assertEqual(msgs[3], {"role": "user", "content": "which countries?"})
+
+                # Missing / expired reply ID exits 1 without starting server
+                stderr_missing = io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server") as mock_ensure,
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stderr", stderr_missing),
+                    mock.patch("sys.argv", ["ai", "-r", expired_id, "follow", "up"]),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        ai_mod.main()
+                    self.assertEqual(ctx.exception.code, 1)
+                    mock_ensure.assert_not_called()
+
+                # --history prints saved entries without starting server
+                stdout_hist = io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server") as mock_ensure,
+                    mock.patch("sys.stdout", stdout_hist),
+                    mock.patch("sys.argv", ["ai", "--history"]),
+                ):
+                    ai_mod.main()
+                    mock_ensure.assert_not_called()
+                self.assertIn(sqid1, stdout_hist.getvalue())
+                self.assertIn("tallest mountain", stdout_hist.getvalue())
+            finally:
+                ai_mod.local_ai_kb.AI_HISTORY_DB = orig_db
 
 
 class TestAicmdCli(unittest.TestCase):

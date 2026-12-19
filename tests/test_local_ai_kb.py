@@ -341,5 +341,108 @@ class TestObsidianHelpers(unittest.TestCase):
             self.assertIn("personal/Vehicles.md", phone_names)
 
 
+class TestSqids(unittest.TestCase):
+    def test_spec_vectors_and_roundtrip(self) -> None:
+        sqids = local_ai_kb.Sqids()
+        self.assertEqual(sqids.encode([]), "")
+        self.assertEqual(sqids.encode([1, 2, 3]), "86Rf07")
+        self.assertEqual(sqids.encode([0]), "bM")
+        self.assertEqual(sqids.encode([1]), "Uk")
+        self.assertEqual(sqids.decode("86Rf07"), [1, 2, 3])
+        self.assertEqual(sqids.decode("bM"), [0])
+        self.assertEqual(sqids.decode("Uk"), [1])
+        self.assertEqual(sqids.decode(""), [])
+        self.assertEqual(sqids.decode("invalid!"), [])
+
+        sqids_padded = local_ai_kb.Sqids(min_length=10)
+        self.assertEqual(sqids_padded.encode([1, 2, 3]), "86Rf07xd4z")
+        for ml in range(0, 13):
+            s = local_ai_kb.Sqids(min_length=ml)
+            for nums in ([0], [1], [2], [42], [1, 2, 3], [99999]):
+                encoded = s.encode(nums)
+                self.assertGreaterEqual(len(encoded), ml)
+                self.assertEqual(s.decode(encoded), nums)
+
+    def test_blocklist_and_ai_sqids_format(self) -> None:
+        default_sqid = local_ai_kb.Sqids(blocklist=[]).encode([1, 2, 3])
+        blocked = local_ai_kb.Sqids(blocklist=[default_sqid])
+        rerolled = blocked.encode([1, 2, 3])
+        self.assertNotEqual(rerolled, default_sqid)
+        self.assertEqual(blocked.decode(rerolled), [1, 2, 3])
+
+        for row_id in (1, 2, 10, 50, 500, 5000):
+            code = local_ai_kb.encode_ai_sqid(row_id)
+            self.assertRegex(code, r"^[a-z0-9]{3,}$")
+            self.assertEqual(local_ai_kb.AI_SQIDS.decode(code), [row_id])
+
+    def test_invalid_inputs_raise(self) -> None:
+        sqids = local_ai_kb.Sqids()
+        with self.assertRaises(ValueError):
+            sqids.encode([-1])
+        with self.assertRaises(ValueError):
+            sqids.encode([True])  # type: ignore[list-item]
+        with self.assertRaises(ValueError):
+            local_ai_kb.Sqids(alphabet="ab")
+        with self.assertRaises(ValueError):
+            local_ai_kb.Sqids(alphabet="aab")
+        with self.assertRaises(ValueError):
+            local_ai_kb.Sqids(min_length=-1)
+
+
+class TestAiHistory(unittest.TestCase):
+    def test_save_chain_prune_and_autoincrement_non_reuse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.sqlite")
+            orig_db = local_ai_kb.AI_HISTORY_DB
+            local_ai_kb.AI_HISTORY_DB = db_path
+            try:
+                t0 = 1_700_000_000.0
+                id1 = local_ai_kb.save_ai_history("first q", "first a", model="m1", now=t0)
+                id2 = local_ai_kb.save_ai_history("second q", "second a", model="m1", parent_sqid=id1, now=t0 + 10)
+                id3 = local_ai_kb.save_ai_history("branch q", "branch a", model="m1", parent_sqid=id1, now=t0 + 20)
+
+                chain2 = local_ai_kb.get_ai_history_chain(id2.upper())
+                self.assertIsNotNone(chain2)
+                self.assertEqual([c["sqid"] for c in chain2], [id1, id2])
+
+                chain3 = local_ai_kb.get_ai_history_chain(id3)
+                self.assertIsNotNone(chain3)
+                self.assertEqual([c["sqid"] for c in chain3], [id1, id3])
+
+                # Prune at t0 + 86400 + 5 -> id1 expired, id2 and id3 still valid
+                deleted = local_ai_kb.prune_ai_history(now=t0 + 86400 + 5)
+                self.assertEqual(deleted, 1)
+                self.assertIsNone(local_ai_kb.get_ai_history_chain(id1))
+
+                # Chain for id2 still works cleanly without pruned ancestor id1
+                chain2_after = local_ai_kb.get_ai_history_chain(id2)
+                self.assertIsNotNone(chain2_after)
+                self.assertEqual([c["sqid"] for c in chain2_after], [id2])
+
+                # New row must not reuse pruned id1
+                id4 = local_ai_kb.save_ai_history("fourth q", "fourth a", model="m1", now=t0 + 86400 + 6)
+                self.assertNotIn(id4, {id1, id2, id3})
+
+                listed = local_ai_kb.list_ai_history(limit=10)
+                self.assertEqual([x["sqid"] for x in listed], [id4, id3, id2])
+            finally:
+                local_ai_kb.AI_HISTORY_DB = orig_db
+
+    def test_history_chain_char_budget_trimming(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.sqlite")
+            orig_db = local_ai_kb.AI_HISTORY_DB
+            local_ai_kb.AI_HISTORY_DB = db_path
+            try:
+                t0 = 1_700_000_000.0
+                id1 = local_ai_kb.save_ai_history("q1 " + ("x" * 60), "a1 " + ("y" * 60), now=t0)
+                id2 = local_ai_kb.save_ai_history("q2", "a2", parent_sqid=id1, now=t0 + 1)
+                chain = local_ai_kb.get_ai_history_chain(id2, max_chars=50)
+                self.assertIsNotNone(chain)
+                self.assertEqual([c["sqid"] for c in chain], [id2])
+            finally:
+                local_ai_kb.AI_HISTORY_DB = orig_db
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -22,13 +23,15 @@ SYSTEM_PROMPT = (
 
 def usage(file=sys.stdout) -> None:
     print(
-        "Usage: ai [-t|--think] [-k|--kb] [--no-kb] [--tag [TAG|auto]] [-a|--auto-tag] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
+        "Usage: ai [-r|--reply ID] [--history] [-t|--think] [-k|--kb] [--no-kb] [--tag [TAG|auto]] [-a|--auto-tag] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
         "\n"
         "Ask a quick question using the local llama.cpp server\n"
         "(auto-starts `llama service start` if not running).\n"
         "Automatically uses relevant notes from ~/.config/ai-knowledge/ and your notes folder.\n"
         "\n"
         "Options:\n"
+        "  -r, --reply ID      Continue conversation from a previous answer ID (24h history)\n"
+        "      --history       Show saved answers from the last 24 hours with their short IDs\n"
         "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
         "      --tag [TAG]     Answer using cached files tagged with TAG (omit TAG or use 'auto' to detect via Laya)\n"
         "  -a, --auto-tag      Automatically detect relevant tag(s) for the question via Laya\n"
@@ -95,6 +98,8 @@ def parse_args(argv: list[str]) -> dict:
         "group": None,
         "dir": None,
         "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
+        "reply_to": None,
+        "show_history": False,
     }
     known_tags: set[str] | None = None
     i = 0
@@ -108,6 +113,21 @@ def parse_args(argv: list[str]) -> dict:
         if arg in ("-h", "--help"):
             usage(sys.stdout)
             sys.exit(0)
+        elif arg in ("-r", "--reply"):
+            if i + 1 >= len(argv):
+                print("Error: --reply requires an answer ID", file=sys.stderr)
+                sys.exit(2)
+            opts["reply_to"] = argv[i + 1].strip().lower()
+            i += 2
+        elif arg.startswith("--reply="):
+            opts["reply_to"] = arg.split("=", 1)[1].strip().lower()
+            i += 1
+        elif arg.startswith("-r="):
+            opts["reply_to"] = arg.split("=", 1)[1].strip().lower()
+            i += 1
+        elif arg == "--history":
+            opts["show_history"] = True
+            i += 1
         elif arg in ("-t", "--think"):
             opts["think"] = True
             i += 1
@@ -185,6 +205,10 @@ def parse_args(argv: list[str]) -> dict:
             sys.exit(2)
 
     pos_prompt = " ".join(argv[i:]).strip()
+    if opts["show_history"]:
+        opts["prompt"] = pos_prompt
+        return opts
+
     stdin_text = ""
     if not sys.stdin.isatty():
         stdin_text = sys.stdin.read().strip()
@@ -388,6 +412,36 @@ def infer_tags_for_question(
     return [(item["tag"], round(item["score"], 2)) for item in picked]
 
 
+def _format_age(created_at: float, now: float) -> str:
+    elapsed = max(0, int(now - created_at))
+    if elapsed < 60:
+        return "<1m"
+    if elapsed < 3600:
+        return f"{elapsed // 60}m"
+    return f"{elapsed // 3600}h"
+
+
+def _one_line_preview(text: str, limit: int = 64) -> str:
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 3] + "..."
+
+
+def print_history(entries: list[dict], now: float | None = None) -> None:
+    if not entries:
+        print("No saved answers in the last 24 hours.")
+        return
+    cur_time = time.time() if now is None else float(now)
+    for item in entries:
+        sqid = item["sqid"]
+        parent = f" <- {item['parent_sqid']}" if item.get("parent_sqid") else ""
+        age = _format_age(item["created_at"], cur_time)
+        q_preview = _one_line_preview(item["prompt"], 56)
+        a_preview = _one_line_preview(item["answer"], 64)
+        print(f"{sqid}{parent}  ({age})  Q: {q_preview}  |  A: {a_preview}")
+
+
 def stream_chat(
     base_url: str,
     model_id: str,
@@ -396,7 +450,8 @@ def stream_chat(
     kb_text: str = "",
     file_context: str = "",
     notes_context: str = "",
-) -> None:
+    history: list[dict] | None = None,
+) -> str:
     sys_content = SYSTEM_PROMPT
     if kb_text:
         sys_content += f"\n\nInternal knowledge (use if relevant to the user's question):\n{kb_text}"
@@ -416,13 +471,16 @@ def stream_chat(
             "Tagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
             f"{file_context}"
         )
+    messages: list[dict] = [{"role": "system", "content": sys_content}]
+    for turn in history or []:
+        messages.append({"role": "user", "content": turn["prompt"]})
+        messages.append({"role": "assistant", "content": turn["answer"]})
+    messages.append({"role": "user", "content": prompt})
+
     payload: dict = {
         "model": model_id,
         "stream": True,
-        "messages": [
-            {"role": "system", "content": sys_content},
-            {"role": "user", "content": prompt},
-        ],
+        "messages": messages,
     }
     if not think:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -438,6 +496,7 @@ def stream_chat(
     in_reasoning = False
     ended_with_newline = False
     use_dim = sys.stderr.isatty()
+    answer_chunks: list[str] = []
 
     try:
         with local_ai_kb.urlopen_local(req, timeout=120) as resp:
@@ -484,6 +543,7 @@ def stream_chat(
 
                     sys.stdout.write(content)
                     sys.stdout.flush()
+                    answer_chunks.append(content)
                     ended_with_newline = content.endswith("\n")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace").strip()
@@ -503,16 +563,57 @@ def stream_chat(
         sys.stdout.write("\n")
         sys.stdout.flush()
 
+    return "".join(answer_chunks).strip()
+
 
 def main() -> None:
     try:
         opts = parse_args(sys.argv[1:])
+
+        try:
+            local_ai_kb.prune_ai_history()
+        except sqlite3.Error as e:
+            print(f"(warning: failed to prune ai history: {e})", file=sys.stderr, flush=True)
+
+        if opts["show_history"]:
+            try:
+                entries = local_ai_kb.list_ai_history()
+            except sqlite3.Error as e:
+                print(f"Error: failed to read ai history: {e}", file=sys.stderr)
+                sys.exit(1)
+            print_history(entries)
+            return
+
+        history_chain: list[dict] = []
+        if opts["reply_to"] is not None:
+            if not opts["reply_to"]:
+                print("Error: --reply requires a non-empty answer ID", file=sys.stderr)
+                sys.exit(2)
+            try:
+                found = local_ai_kb.get_ai_history_chain(opts["reply_to"])
+            except sqlite3.Error as e:
+                print(f"Error: failed to look up answer '{opts['reply_to']}': {e}", file=sys.stderr)
+                sys.exit(1)
+            if not found:
+                print(
+                    f"Error: answer ID '{opts['reply_to']}' not found (history is kept for 24h; run 'ai --history').",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            history_chain = found
+
         base_url, models = local_ai_kb.ensure_server()
         model_id, model_info = local_ai_kb.pick_best_text_model(models, opts["model"])
 
         status_val = ((model_info or {}).get("status") or {}).get("value")
         if model_info is not None and status_val != "loaded":
             print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
+        if history_chain:
+            if len(history_chain) > 1:
+                print(f"(reply: {opts['reply_to']}, {len(history_chain)} prior turns)", file=sys.stderr, flush=True)
+            else:
+                print(f"(reply: {opts['reply_to']})", file=sys.stderr, flush=True)
 
         kb_text = ""
         notes_context = ""
@@ -543,7 +644,30 @@ def main() -> None:
             )
             print(f"(using {', '.join(used_names)})", file=sys.stderr, flush=True)
 
-        stream_chat(base_url, model_id, opts["prompt"], opts["think"], kb_text, file_context, notes_context)
+        answer_text = stream_chat(
+            base_url,
+            model_id,
+            opts["prompt"],
+            opts["think"],
+            kb_text,
+            file_context,
+            notes_context,
+            history=history_chain,
+        )
+        if answer_text:
+            try:
+                new_sqid = local_ai_kb.save_ai_history(
+                    prompt=opts["prompt"],
+                    answer=answer_text,
+                    model=model_id,
+                    parent_sqid=opts["reply_to"],
+                )
+                id_msg = f"(id: {new_sqid})"
+                if sys.stderr.isatty():
+                    id_msg = f"\033[2m{id_msg}\033[0m"
+                print(id_msg, file=sys.stderr, flush=True)
+            except sqlite3.Error as e:
+                print(f"(warning: failed to save ai history: {e})", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)

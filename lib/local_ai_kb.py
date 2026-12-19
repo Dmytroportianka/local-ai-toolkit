@@ -23,6 +23,19 @@ KNOWLEDGE_DIR = os.path.expanduser(
 SERVER_JSON = os.path.join(KNOWLEDGE_DIR, "server.json")
 SERVICE_JSON = os.path.expanduser("~/.config/llama.cpp/service.json")
 CACHE_DB = os.path.expanduser("~/.cache/aisearch/index.sqlite")
+AI_HISTORY_DB = os.path.expanduser(
+    os.environ.get("AI_HISTORY_DB") or "~/.cache/ai/history.sqlite"
+)
+AI_HISTORY_TTL_SECONDS = 86400
+SQIDS_DEFAULT_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+AI_SQIDS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+SQIDS_MIN_LENGTH_LIMIT = 255
+SQIDS_SHORT_BLOCKLIST = frozenset({
+    "ass", "fuk", "fck", "sex", "cum", "tit", "dik", "cnt", "wtf", "fag",
+    "kkk", "nig", "poo", "pus", "sht", "anus", "arse", "clit", "cock", "cunt",
+    "damn", "dick", "fuck", "hell", "jizz", "milf", "nazi", "piss", "porn",
+    "rape", "shit", "slut", "twat",
+})
 HF_HUB_DIR = os.path.expanduser("~/.cache/huggingface/hub")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9931
@@ -1158,3 +1171,346 @@ def load_obsidian_notes(
                 linked_added += 1
 
     return "\n\n".join(parts).strip(), used_rels
+
+
+class Sqids:
+    """Pure-Python stdlib-only implementation of the Sqids spec (https://sqids.org/)."""
+
+    _MAX_INT = (1 << 63) - 1
+
+    def __init__(
+        self,
+        alphabet: str = SQIDS_DEFAULT_ALPHABET,
+        min_length: int = 0,
+        blocklist: set[str] | frozenset[str] | list[str] | None = None,
+    ) -> None:
+        if not isinstance(alphabet, str) or any(ord(ch) > 127 for ch in alphabet):
+            raise ValueError("Alphabet cannot contain multibyte characters")
+        if len(alphabet) < 3:
+            raise ValueError("Alphabet length must be at least 3")
+        if len(set(alphabet)) != len(alphabet):
+            raise ValueError("Alphabet must contain unique characters")
+        if isinstance(min_length, bool) or not isinstance(min_length, int) or not (0 <= min_length <= SQIDS_MIN_LENGTH_LIMIT):
+            raise ValueError(f"Minimum length has to be between 0 and {SQIDS_MIN_LENGTH_LIMIT}")
+
+        alphabet_lower_chars = set(alphabet.lower())
+        raw_blocklist = SQIDS_SHORT_BLOCKLIST if blocklist is None else blocklist
+        filtered: list[str] = []
+        for word in raw_blocklist:
+            w = str(word).lower()
+            if len(w) >= 3 and set(w).issubset(alphabet_lower_chars):
+                filtered.append(w)
+
+        self.alphabet = self._shuffle(alphabet)
+        self.min_length = min_length
+        self.blocklist = tuple(sorted(set(filtered)))
+
+    @staticmethod
+    def _shuffle(alphabet: str) -> str:
+        chars = list(alphabet)
+        i = 0
+        j = len(chars) - 1
+        while j > 0:
+            r = (i * j + ord(chars[i]) + ord(chars[j])) % len(chars)
+            chars[i], chars[r] = chars[r], chars[i]
+            i += 1
+            j -= 1
+        return "".join(chars)
+
+    @staticmethod
+    def _to_id(num: int, alphabet: str) -> str:
+        chars: list[str] = []
+        base = len(alphabet)
+        n = num
+        while True:
+            chars.append(alphabet[n % base])
+            n //= base
+            if n == 0:
+                break
+        chars.reverse()
+        return "".join(chars)
+
+    @staticmethod
+    def _to_number(id_str: str, alphabet: str) -> int:
+        base = len(alphabet)
+        n = 0
+        for ch in id_str:
+            n = n * base + alphabet.index(ch)
+        return n
+
+    def _is_blocked_id(self, id_str: str) -> bool:
+        lower = id_str.lower()
+        for word in self.blocklist:
+            if len(word) <= len(lower):
+                if len(lower) <= 3 or len(word) <= 3:
+                    if lower == word:
+                        return True
+                elif any(ch.isdigit() for ch in word):
+                    if lower.startswith(word) or lower.endswith(word):
+                        return True
+                elif word in lower:
+                    return True
+        return False
+
+    def encode(self, numbers: list[int]) -> str:
+        if not numbers:
+            return ""
+        for n in numbers:
+            if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > self._MAX_INT:
+                raise ValueError(f"Encoding supports integers between 0 and {self._MAX_INT}")
+        return self._encode_numbers(numbers, 0)
+
+    def _encode_numbers(self, numbers: list[int], increment: int = 0) -> str:
+        if increment > len(self.alphabet):
+            raise ValueError("Reached max attempts to re-generate the ID")
+
+        offset = len(numbers)
+        for i, v in enumerate(numbers):
+            offset += ord(self.alphabet[v % len(self.alphabet)]) + i
+        offset = (offset + increment) % len(self.alphabet)
+
+        alphabet = self.alphabet[offset:] + self.alphabet[:offset]
+        prefix = alphabet[0]
+        alphabet = alphabet[::-1]
+
+        ret = [prefix]
+        for i, num in enumerate(numbers):
+            ret.append(self._to_id(num, alphabet[1:]))
+            if i < len(numbers) - 1:
+                ret.append(alphabet[0])
+                alphabet = self._shuffle(alphabet)
+
+        id_str = "".join(ret)
+        if self.min_length > len(id_str):
+            id_str += alphabet[0]
+            while self.min_length > len(id_str):
+                alphabet = self._shuffle(alphabet)
+                id_str += alphabet[: min(self.min_length - len(id_str), len(alphabet))]
+
+        if self._is_blocked_id(id_str):
+            return self._encode_numbers(numbers, increment + 1)
+        return id_str
+
+    def decode(self, id_str: str) -> list[int]:
+        if not id_str:
+            return []
+        alphabet_chars = set(self.alphabet)
+        if any(ch not in alphabet_chars for ch in id_str):
+            return []
+
+        prefix = id_str[0]
+        offset = self.alphabet.index(prefix)
+        alphabet = (self.alphabet[offset:] + self.alphabet[:offset])[::-1]
+
+        rem = id_str[1:]
+        ret: list[int] = []
+        while rem:
+            sep = alphabet[0]
+            chunks = rem.split(sep)
+            if not chunks[0]:
+                return ret
+            ret.append(self._to_number(chunks[0], alphabet[1:]))
+            if len(chunks) > 1:
+                alphabet = self._shuffle(alphabet)
+            rem = sep.join(chunks[1:])
+        return ret
+
+
+AI_SQIDS = Sqids(alphabet=AI_SQIDS_ALPHABET, min_length=3, blocklist=SQIDS_SHORT_BLOCKLIST)
+
+
+def encode_ai_sqid(row_id: int) -> str:
+    return AI_SQIDS.encode([row_id])
+
+
+def _resolve_history_db(db_path: str | None = None) -> str:
+    return os.path.expanduser(db_path) if db_path else AI_HISTORY_DB
+
+
+def open_history_db(db_path: str | None = None) -> sqlite3.Connection:
+    path = _resolve_history_db(db_path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sqid TEXT UNIQUE,
+            parent_sqid TEXT,
+            prompt TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_history_created_at ON ai_history(created_at)"
+    )
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return conn
+
+
+def prune_ai_history(
+    now: float | None = None,
+    ttl_seconds: int = AI_HISTORY_TTL_SECONDS,
+    db_path: str | None = None,
+) -> int:
+    path = _resolve_history_db(db_path)
+    if not os.path.isfile(path):
+        return 0
+    cutoff = (time.time() if now is None else float(now)) - ttl_seconds
+    conn = open_history_db(path)
+    try:
+        cur = conn.execute("DELETE FROM ai_history WHERE created_at < ?", (cutoff,))
+        conn.commit()
+        return cur.rowcount or 0
+    finally:
+        conn.close()
+
+
+def save_ai_history(
+    prompt: str,
+    answer: str,
+    model: str = "",
+    parent_sqid: str | None = None,
+    now: float | None = None,
+    db_path: str | None = None,
+) -> str:
+    ts = time.time() if now is None else float(now)
+    parent = parent_sqid.strip().lower() if parent_sqid else None
+    conn = open_history_db(db_path)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO ai_history (sqid, parent_sqid, prompt, answer, model, created_at)
+            VALUES (NULL, ?, ?, ?, ?, ?)
+            """,
+            (parent, prompt, answer, model, ts),
+        )
+        row_id = int(cur.lastrowid)
+        sqid = encode_ai_sqid(row_id)
+        conn.execute("UPDATE ai_history SET sqid = ? WHERE id = ?", (sqid, row_id))
+        conn.commit()
+        return sqid
+    finally:
+        conn.close()
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def get_ai_history_chain(
+    sqid: str,
+    max_turns: int = 12,
+    max_chars: int = 12000,
+    db_path: str | None = None,
+) -> list[dict] | None:
+    target = sqid.strip().lower()
+    if not target:
+        return None
+    path = _resolve_history_db(db_path)
+    if not os.path.isfile(path):
+        return None
+
+    conn = open_history_db(path)
+    try:
+        chain_rev: list[dict] = []
+        seen: set[str] = set()
+        cur_id: str | None = target
+        while cur_id and len(chain_rev) < max_turns and cur_id not in seen:
+            seen.add(cur_id)
+            row = conn.execute(
+                """
+                SELECT sqid, parent_sqid, prompt, answer, model, created_at
+                FROM ai_history
+                WHERE sqid = ?
+                """,
+                (cur_id,),
+            ).fetchone()
+            if not row:
+                break
+            entry = {
+                "sqid": row[0],
+                "parent_sqid": row[1],
+                "prompt": row[2],
+                "answer": row[3],
+                "model": row[4],
+                "created_at": float(row[5]),
+            }
+            chain_rev.append(entry)
+            cur_id = row[1].strip().lower() if row[1] else None
+    finally:
+        conn.close()
+
+    if not chain_rev:
+        return None
+
+    selected_rev: list[dict] = []
+    used_chars = 0
+    for idx, entry in enumerate(chain_rev):
+        turn_len = len(entry["prompt"]) + len(entry["answer"])
+        if idx == 0:
+            if turn_len > max_chars:
+                p_budget = max(1, max_chars // 3)
+                a_budget = max(1, max_chars - min(len(entry["prompt"]), p_budget))
+                trimmed = dict(entry)
+                trimmed["prompt"] = _truncate_text(entry["prompt"], p_budget)
+                trimmed["answer"] = _truncate_text(entry["answer"], a_budget)
+                selected_rev.append(trimmed)
+                used_chars = len(trimmed["prompt"]) + len(trimmed["answer"])
+            else:
+                selected_rev.append(entry)
+                used_chars = turn_len
+            continue
+        if used_chars + turn_len > max_chars:
+            break
+        selected_rev.append(entry)
+        used_chars += turn_len
+
+    selected_rev.reverse()
+    return selected_rev
+
+
+def list_ai_history(limit: int = 20, db_path: str | None = None) -> list[dict]:
+    path = _resolve_history_db(db_path)
+    if not os.path.isfile(path):
+        return []
+    conn = open_history_db(path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT sqid, parent_sqid, prompt, answer, model, created_at
+            FROM ai_history
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "sqid": row[0],
+                "parent_sqid": row[1],
+                "prompt": row[2],
+                "answer": row[3],
+                "model": row[4],
+                "created_at": float(row[5]),
+            }
+            for row in rows
+        ]
+    finally:
+        conn.close()

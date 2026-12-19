@@ -12,7 +12,7 @@ Built for **local-model, loopback-only inference** (`127.0.0.1` / `::1` / `local
 
 | Command | Model | Purpose |
 | :--- | :--- | :--- |
-| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, or Q&A from tagged files (`--tag [tag]`, `--auto-tag`, `--group`) |
+| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, 24h follow-ups (`-r ID`, `--history`), or Q&A from tagged files (`--tag [tag]`, `--auto-tag`, `--group`) |
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
@@ -60,7 +60,7 @@ What the code enforces—and what it does not:
 - **Not "private by magic"**: Inference runs against a local `llama.cpp` server rather than a cloud API, but notes, tool cards, and `~/.cache/aisearch/index.sqlite` are stored in plaintext on your local disk (respecting your OS file permissions). Initial model downloads (`llama download`) and any cloud coding agent you use to run `SETUP.md` still use the network; `opencode-local` only locks OpenCode's provider config to `llama-cpp` and does not sandbox OpenCode itself.
 - **Passive tool inspection**: `ailearn` only reads script headers, package metadata, and `man` pages by default. Running `<tool> --help` requires explicit `--exec-help` on named tools only (cannot be combined with `--sync` or `--from-history`, runs in an empty temp dir with a 3s timeout, no `-h` fallback, not a sandbox).
 - **Confirmation before execution**: `aicmd` never auto-executes (prints only with `-p`/`--print` or non-TTY stdin/stdout), rejects control/escape characters, requires `[r]un` before executing, and requires typing `RUN` for commands matching heuristic destructive-command patterns (not a security boundary).
-- **Local storage**: Personal notes, folder maps, tool cards, and tag taxonomies live in `~/.config/ai-knowledge/`; extraction cache and tags live in `~/.cache/aisearch/index.sqlite` (WAL mode) and optional Linux `user.xdg.tags` extended attributes.
+- **Local storage**: Personal notes, folder maps, tool cards, and tag taxonomies live in `~/.config/ai-knowledge/`; extraction cache and tags live in `~/.cache/aisearch/index.sqlite` (WAL mode) and optional Linux `user.xdg.tags` extended attributes; 24-hour `ai` Q&A history with short Sqids lives in `~/.cache/ai/history.sqlite`.
 
 ### Run Tests
 
