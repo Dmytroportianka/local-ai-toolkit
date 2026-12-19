@@ -176,7 +176,7 @@ def main() -> None:
         print_table(
             ["Command", "Model", "When to Use"],
             [
-                ["ai", "Text LLM", "Quick trivia, piped diffs/logs, follow-ups (-r ID, --history), or tagged Q&A (--tag, --group, -k, -t)"],
+                ["ai", "Text LLM", "Quick trivia, piped diffs/logs, follow-ups (-r ID, --history), runtime/local context (--context, --no-context), or tagged Q&A (--tag, --group, -k, -t)"],
                 ["aicmd", "Text LLM", "Plain English -> runnable shell command with [r]un/[c]opy/[e]dit/[?]explain/[a]refine"],
                 ["aitag", "Laya (dec)", "Tag & group files/PDFs into SQLite + xattrs (--dry-run, --find, --list, --clear)"],
                 ["aisearch", "Text LLM", "Agentic search across PDFs/docs/notes (-d, -k, --tag, --group, --reindex)"],
@@ -191,6 +191,8 @@ def main() -> None:
 
         print(c("=== Best Workflows & Quick Examples ===", "1;36", use_color))
         print("  ai what is the tallest mountain")
+        print("  ai what is the day today?                       # uses minimal runtime context (date/time, OS, shell, cwd)")
+        print("  ai --context laya what git branch am I on?      # route workspace/system/person context via Laya")
         print("  ai -r <id> tell me more                         # follow up on a previous answer (24h history)")
         print("  git diff --staged | ai write a concise commit message")
         print("  aicmd find pdfs modified this week")

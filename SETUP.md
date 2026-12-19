@@ -90,6 +90,7 @@ For **`aitag`** and **`ainote`** (fast single-pass classification, multi-tagging
    - `templates/tools.md` → `~/.config/ai-knowledge/tools.md`
    - `templates/folders.md` → `~/.config/ai-knowledge/folders.md`
    - `templates/ways-of-work.md` → `~/.config/ai-knowledge/ways-of-work.md`
+   - `templates/profile.md` → `~/.config/ai-knowledge/profile.md` *(optional brief personal context)*
    - `templates/tags.md` → `~/.config/ai-knowledge/tags.md`
 5. **Start `llama service`**:
    - Run `llama service start <llama_service_args from server.json>` and verify `curl -s http://127.0.0.1:9931/v1/models` returns HTTP 200.

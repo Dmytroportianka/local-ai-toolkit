@@ -84,6 +84,114 @@ class TestAiCli(unittest.TestCase):
                 ai_mod.parse_args(["-r"])
             self.assertEqual(ctx.exception.code, 2)
 
+    def test_context_flag_parsing(self) -> None:
+        with mock.patch("sys.stdin.isatty", return_value=True):
+            opts_laya = ai_mod.parse_args(["--context", "laya", "what", "git", "status", "-sb", "shows?"])
+            self.assertEqual(opts_laya["context_mode"], "laya")
+            self.assertEqual(opts_laya["prompt"], "what git status -sb shows?")
+
+            opts_csv = ai_mod.parse_args(["--context=workspace,person", "who", "am", "I?"])
+            self.assertEqual(opts_csv["context_mode"], "workspace,person")
+            self.assertEqual(opts_csv["prompt"], "who am I?")
+
+            opts_bare = ai_mod.parse_args(["--context", "what", "am", "I", "working", "on?"])
+            self.assertEqual(opts_bare["context_mode"], "always")
+            self.assertEqual(opts_bare["prompt"], "what am I working on?")
+
+            opts_off = ai_mod.parse_args(["--no-context", "hello"])
+            self.assertEqual(opts_off["context_mode"], "off")
+
+            with self.assertRaises(SystemExit) as ctx:
+                ai_mod.parse_args(["--context=bogus", "hello"])
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_main_injects_runtime_and_routed_context_and_respects_no_context(self) -> None:
+        def make_sse_response(text: str):
+            payload = json.dumps({"choices": [{"delta": {"content": text}}]}).encode("utf-8")
+            lines = [b"data: " + payload + b"\n", b"data: [DONE]\n"]
+            cm = mock.MagicMock()
+            cm.__enter__.return_value = iter(lines)
+            cm.__exit__.return_value = False
+            return cm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.sqlite")
+            orig_db = ai_mod.local_ai_kb.AI_HISTORY_DB
+            ai_mod.local_ai_kb.AI_HISTORY_DB = db_path
+            try:
+                captured = []
+
+                def fake_urlopen(req, timeout=120):
+                    captured.append(json.loads(req.data.decode("utf-8")))
+                    return make_sse_response("Saturday, 2026-12-19.")
+
+                # 1. Default auto mode on date question: injects Now:, no noisy (context: ...) on stderr
+                stdout1, stderr1 = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:9931", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "pick_best_text_model", return_value=("test-model", None)),
+                    mock.patch.object(ai_mod.local_ai_kb, "collect_minimal_context", return_value="Now: Saturday, 2026-12-19 10:57 EST | OS: Linux | Shell: fish | CWD: ~/work"),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_knowledge", return_value=""),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_obsidian_notes", return_value=("", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "urlopen_local", side_effect=fake_urlopen),
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stdout", stdout1),
+                    mock.patch("sys.stderr", stderr1),
+                    mock.patch("sys.argv", ["ai", "what", "is", "the", "day", "today?"]),
+                ):
+                    ai_mod.main()
+
+                sys_msg1 = captured[0]["messages"][0]["content"]
+                self.assertIn("Runtime context:\nNow: Saturday, 2026-12-19", sys_msg1)
+                self.assertNotIn("(context:", stderr1.getvalue())
+
+                # 2. --context laya routes via Laya and injects Workspace context
+                stdout2, stderr2 = io.StringIO(), io.StringIO()
+                models = [
+                    {"id": "laya", "architecture": {"output_modalities": ["decisions"]}, "status": {"value": "unloaded"}},
+                    {"id": "test-model", "architecture": {"output_modalities": ["text"]}, "status": {"value": "unloaded"}},
+                ]
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:9931", models)),
+                    mock.patch.object(ai_mod.local_ai_kb, "pick_best_text_model", return_value=("test-model", models[1])),
+                    mock.patch.object(ai_mod.local_ai_kb, "collect_minimal_context", return_value="Now: Saturday, 2026-12-19 10:57 EST"),
+                    mock.patch.object(ai_mod.local_ai_kb, "route_context_tools_laya", return_value=[("workspace", 0.91)]),
+                    mock.patch.object(ai_mod.local_ai_kb, "collect_context_tool", return_value="Git: local-ai-toolkit (main, clean)"),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_knowledge", return_value=""),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_obsidian_notes", return_value=("", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "urlopen_local", side_effect=fake_urlopen),
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stdout", stdout2),
+                    mock.patch("sys.stderr", stderr2),
+                    mock.patch("sys.argv", ["ai", "--context", "laya", "what", "branch", "am", "I", "on?"]),
+                ):
+                    ai_mod.main()
+
+                sys_msg2 = captured[1]["messages"][0]["content"]
+                self.assertIn("Workspace: Git: local-ai-toolkit (main, clean)", sys_msg2)
+                self.assertIn("(context/laya: workspace)", stderr2.getvalue())
+
+                # 3. --no-context omits Runtime context and Local context
+                stdout3, stderr3 = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.object(ai_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:9931", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "pick_best_text_model", return_value=("test-model", None)),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_knowledge", return_value=""),
+                    mock.patch.object(ai_mod.local_ai_kb, "load_obsidian_notes", return_value=("", [])),
+                    mock.patch.object(ai_mod.local_ai_kb, "urlopen_local", side_effect=fake_urlopen),
+                    mock.patch("sys.stdin.isatty", return_value=True),
+                    mock.patch("sys.stdout", stdout3),
+                    mock.patch("sys.stderr", stderr3),
+                    mock.patch("sys.argv", ["ai", "--no-context", "2+2?"]),
+                ):
+                    ai_mod.main()
+
+                sys_msg3 = captured[2]["messages"][0]["content"]
+                self.assertNotIn("Runtime context:", sys_msg3)
+                self.assertNotIn("Local context", sys_msg3)
+            finally:
+                ai_mod.local_ai_kb.AI_HISTORY_DB = orig_db
+
     def test_main_saves_sqid_replies_chains_prunes_and_lists_history(self) -> None:
         def make_sse_response(text: str):
             payload = json.dumps({"choices": [{"delta": {"content": text}}]}).encode("utf-8")

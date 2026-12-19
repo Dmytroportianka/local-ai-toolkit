@@ -1,6 +1,6 @@
 """Shared cross-platform config, knowledge retrieval, SQLite, and llama.cpp helpers."""
 
-from datetime import date
+from datetime import date, datetime
 import glob
 import hashlib
 import ipaddress
@@ -81,12 +81,43 @@ _GENERIC_STEM_RE = re.compile(
     re.IGNORECASE,
 )
 
+AI_CONTEXT_MODES = ("auto", "laya", "minimal", "always", "off")
+AI_CONTEXT_TOOLS: dict[str, dict[str, str]] = {
+    "workspace": {
+        "question": "Does this question depend on the user's current folder, project files, code repository, or git status?",
+    },
+    "system": {
+        "question": "Does this question depend on the user's computer, OS, hardware, CPU, RAM, disk space, battery, or installed CLI tools?",
+    },
+    "person": {
+        "question": "Does this question depend on personal details, location, preferences, background, family, job, or lifestyle of the person asking?",
+    },
+}
+
+_WORKSPACE_CONTEXT_RE = re.compile(
+    r"\b(?:git|branch|commits?|diff|staged|repo(?:sitory)?|folder|director(?:y|ies)|cwd|pwd|workspace|projects?|codebase|makefile|package\.json)\b"
+    r"|\b(?:files?\s+(?:here|in\s+this)|this\s+(?:repo|folder|dir|directory|project)|what(?:'s|\s+is)\s+(?:here|in\s+here))\b",
+    re.IGNORECASE,
+)
+_SYSTEM_CONTEXT_RE = re.compile(
+    r"\b(?:ram|memory|cpu|cores?|load|disk|storage|space\s+left|battery|charg(?:e|ing)|uptime|distro|kernel|arch(?:itecture)?|machine|laptop|desktop|hardware|installed\s+tools?|package\s+manager|operating\s+system)\b",
+    re.IGNORECASE,
+)
+_PERSON_CONTEXT_RE = re.compile(
+    r"\b(?:about\s+me|who\s+am\s+i|where\s+do\s+i\s+live|(?:near|around|for|recommend)\s+me|what\s+do\s+you\s+know\s+about\s+me)\b"
+    r"|\bmy\s+(?:name|age|birthday|wife|husband|spouse|partner|family|kids?|pets?|car|home|house|city|town|location|address|job|work|career|role|preferences?|style|setup|workflow|hobb(?:y|ies)|favorites?|projects?|profile)\b",
+    re.IGNORECASE,
+)
+_SENSITIVE_PROFILE_TAGS = frozenset({"credentials", "ssn"})
+_SENSITIVE_NAME_RE = re.compile(r"(credential|password|secret|ssn|token|apikey)", re.IGNORECASE)
+
 
 def load_server_config() -> dict:
     cfg = {
         "llama_service_args": list(DEFAULT_LLAMA_SERVICE_ARGS),
         "default_folders": list(DEFAULT_FOLDERS),
         "notes_dir": DEFAULT_NOTES_DIR,
+        "ai_context_mode": "auto",
     }
     if not os.path.isfile(SERVER_JSON):
         return cfg
@@ -100,9 +131,35 @@ def load_server_config() -> dict:
         notes_val = data.get("notes_dir") or data.get("obsidian_dir")
         if isinstance(notes_val, str) and notes_val.strip():
             cfg["notes_dir"] = os.path.expanduser(notes_val.strip())
+        ctx_mode = data.get("ai_context_mode")
+        if isinstance(ctx_mode, str) and ctx_mode.strip():
+            cfg["ai_context_mode"] = ctx_mode.strip().lower()
     except (OSError, ValueError, TypeError):
         pass
     return cfg
+
+
+def configured_models_max(cfg: dict | None = None) -> int | None:
+    """Return configured --models-max integer from server args, or None if unset."""
+    args = (cfg or load_server_config()).get("llama_service_args") or []
+    i = 0
+    while i < len(args):
+        arg = str(args[i])
+        val = None
+        if arg == "--models-max" and i + 1 < len(args):
+            val = str(args[i + 1])
+            i += 2
+        elif arg.startswith("--models-max="):
+            val = arg.split("=", 1)[1]
+            i += 1
+        else:
+            i += 1
+        if val is not None:
+            try:
+                return int(val)
+            except ValueError:
+                return None
+    return None
 
 
 def get_notes_dir(override: str | None = None) -> str:
@@ -1514,3 +1571,374 @@ def list_ai_history(limit: int = 20, db_path: str | None = None) -> list[dict]:
         ]
     finally:
         conn.close()
+
+
+def _shorten_home(path: str) -> str:
+    abs_p = os.path.abspath(path)
+    home = os.path.abspath(os.path.expanduser("~"))
+    if abs_p == home:
+        return "~"
+    prefix = home.rstrip(os.sep) + os.sep
+    if abs_p.startswith(prefix):
+        return "~/" + abs_p[len(prefix):]
+    return abs_p
+
+
+def detect_timezone_name() -> str:
+    """Return local IANA timezone name when discoverable, else empty string."""
+    tz_env = (os.environ.get("TZ") or "").strip().lstrip(":")
+    if "/" in tz_env:
+        return tz_env
+    try:
+        if os.path.exists("/etc/localtime"):
+            resolved = os.path.realpath("/etc/localtime")
+            marker = "zoneinfo/"
+            idx = resolved.find(marker)
+            if idx != -1:
+                zone = resolved[idx + len(marker):].strip("/")
+                if zone:
+                    return zone
+    except OSError:
+        pass
+    return ""
+
+
+def collect_datetime_context(now: datetime | None = None) -> str:
+    """Format local weekday, date, time, UTC offset, and optional IANA timezone."""
+    cur = now if now is not None else datetime.now().astimezone()
+    if cur.tzinfo is None:
+        cur = cur.astimezone()
+    offset = cur.utcoffset()
+    offset_str = ""
+    if offset is not None:
+        total_mins = int(offset.total_seconds() // 60)
+        sign = "+" if total_mins >= 0 else "-"
+        total_mins = abs(total_mins)
+        offset_str = f"UTC{sign}{total_mins // 60:02d}:{total_mins % 60:02d}"
+    tz_abbr = (cur.tzname() or "").strip()
+    tz_iana = detect_timezone_name()
+    tz_details = [x for x in (offset_str, tz_iana) if x]
+    suffix = f" ({', '.join(tz_details)})" if tz_details else ""
+    abbr_part = f" {tz_abbr}" if tz_abbr else ""
+    return f"{cur.strftime('%A, %Y-%m-%d %H:%M')}{abbr_part}{suffix}"
+
+
+def collect_minimal_context(cwd: str | None = None, now: datetime | None = None) -> str:
+    """Return a compact 1-line runtime context header (clock, OS, shell, CWD)."""
+    target_cwd = cwd or os.getcwd()
+    shell_name = os.path.basename(os.environ.get("SHELL") or "/bin/sh")
+    return (
+        f"Now: {collect_datetime_context(now)} | "
+        f"OS: {detect_os()} | "
+        f"Shell: {shell_name} | "
+        f"CWD: {_shorten_home(target_cwd)}"
+    )
+
+
+def _run_git_brief(target: str, args: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", target, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def collect_workspace_context(cwd: str | None = None, max_chars: int = 360) -> str:
+    """Return brief git + folder context for cwd."""
+    target = os.path.abspath(cwd or os.getcwd())
+    parts: list[str] = []
+
+    if shutil.which("git"):
+        top = _run_git_brief(target, ["rev-parse", "--show-toplevel"])
+        if top is not None and top.strip():
+            repo_name = os.path.basename(top.strip()) or top.strip()
+            branch_out = _run_git_brief(target, ["rev-parse", "--abbrev-ref", "HEAD"])
+            branch = (branch_out or "").strip()
+            if branch == "HEAD" or not branch:
+                short_out = _run_git_brief(target, ["rev-parse", "--short", "HEAD"])
+                branch = (short_out or "").strip() or "detached"
+            status_out = _run_git_brief(target, ["status", "--porcelain"])
+            if status_out is None:
+                git_summary = f"Git: {repo_name} ({branch})"
+            else:
+                lines = [ln for ln in status_out.splitlines() if ln.strip()]
+                if not lines:
+                    git_summary = f"Git: {repo_name} ({branch}, clean)"
+                else:
+                    untracked = sum(1 for ln in lines if ln.startswith("??"))
+                    modified = len(lines) - untracked
+                    counts = []
+                    if modified:
+                        counts.append(f"{modified} modified")
+                    if untracked:
+                        counts.append(f"{untracked} untracked")
+                    changed_paths = [ln[3:].strip() for ln in lines[:3] if len(ln) > 3]
+                    sample = f" [{', '.join(changed_paths)}]" if changed_paths else ""
+                    git_summary = f"Git: {repo_name} ({branch}, {', '.join(counts)}){sample}"
+            parts.append(git_summary)
+
+    cwd_ctx = detect_cwd_context(target, max_chars=220)
+    if cwd_ctx:
+        parts.append(cwd_ctx)
+
+    return _truncate_text(" | ".join(parts), max_chars)
+
+
+def collect_system_context(cwd: str | None = None, max_chars: int = 320) -> str:
+    """Return brief host OS, CPU, memory, disk, and battery snapshot."""
+    target = os.path.abspath(cwd or os.getcwd())
+    parts: list[str] = [f"OS: {detect_os()} ({platform.machine() or 'unknown'})"]
+
+    cpus = os.cpu_count()
+    cpu_bit = f"CPU: {cpus} cores" if cpus else ""
+    if hasattr(os, "getloadavg"):
+        try:
+            load1 = os.getloadavg()[0]
+            cpu_bit = f"{cpu_bit}, load {load1:.2f}" if cpu_bit else f"Load: {load1:.2f}"
+        except OSError:
+            pass
+    if cpu_bit:
+        parts.append(cpu_bit)
+
+    try:
+        if os.path.isfile("/proc/meminfo"):
+            mem_kb: dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith(("MemTotal:", "MemAvailable:")):
+                        k, rest = line.split(":", 1)
+                        val = rest.strip().split()[0]
+                        mem_kb[k] = int(val)
+            if mem_kb.get("MemTotal"):
+                tot_gb = mem_kb["MemTotal"] / (1024 * 1024)
+                if "MemAvailable" in mem_kb:
+                    avail_gb = mem_kb["MemAvailable"] / (1024 * 1024)
+                    parts.append(f"RAM: {avail_gb:.1f}/{tot_gb:.1f} GiB free")
+                else:
+                    parts.append(f"RAM: {tot_gb:.1f} GiB")
+    except (OSError, ValueError, IndexError):
+        pass
+
+    try:
+        du = shutil.disk_usage(target)
+        free_gb = du.free / (1024 ** 3)
+        tot_gb = du.total / (1024 ** 3)
+        parts.append(f"Disk: {free_gb:.1f}/{tot_gb:.1f} GiB free")
+    except OSError:
+        pass
+
+    try:
+        bat_dirs = sorted(glob.glob("/sys/class/power_supply/BAT*"))
+        if bat_dirs:
+            cap_p = os.path.join(bat_dirs[0], "capacity")
+            stat_p = os.path.join(bat_dirs[0], "status")
+            if os.path.isfile(cap_p):
+                with open(cap_p, "r", encoding="utf-8") as f:
+                    cap = f.read().strip()
+                bat_status = ""
+                if os.path.isfile(stat_p):
+                    with open(stat_p, "r", encoding="utf-8") as f:
+                        bat_status = f.read().strip()
+                if cap:
+                    parts.append(f"Battery: {cap}% ({bat_status})" if bat_status else f"Battery: {cap}%")
+    except OSError:
+        pass
+
+    return _truncate_text(" | ".join(parts), max_chars)
+
+
+def _condense_markdown(text: str, limit: int) -> str:
+    _, body = parse_frontmatter(text)
+    cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    cleaned = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", cleaned)
+    cleaned = re.sub(r"\[\[([^\]]+)\]\]", r"\1", cleaned)
+    lines: list[str] = []
+    for raw_ln in cleaned.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        ln = re.sub(r"^#{1,6}\s+", "", ln)
+        ln = re.sub(r"^[-*]\s+", "", ln)
+        ln = re.sub(r"\*\*([^*]+)\*\*", r"\1", ln)
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if ln:
+            lines.append(ln)
+    return _truncate_text("; ".join(lines), limit)
+
+
+def collect_person_context(max_chars: int = 420, vault_dir: str | None = None) -> str:
+    """Return brief non-sensitive personal profile context from knowledge dir and notes."""
+    parts: list[str] = []
+    remaining = max_chars
+
+    profile_md = os.path.join(KNOWLEDGE_DIR, "profile.md")
+    if os.path.isfile(profile_md) and remaining > 40:
+        try:
+            with open(profile_md, "r", encoding="utf-8", errors="replace") as f:
+                condensed = _condense_markdown(f.read(), min(220, remaining))
+            if condensed:
+                parts.append(condensed)
+                remaining -= len(condensed) + 3
+        except OSError:
+            pass
+
+    resolved_vault = get_notes_dir(vault_dir)
+    if os.path.isdir(resolved_vault) and remaining > 60:
+        candidates: list[tuple[int, float, str, dict, str]] = []
+        for root, dirs, files in os.walk(resolved_vault):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for fname in sorted(files):
+                if fname.startswith(".") or not fname.lower().endswith(".md"):
+                    continue
+                if _SENSITIVE_NAME_RE.search(fname):
+                    continue
+                abs_p = os.path.join(root, fname)
+                stem = os.path.splitext(fname)[0].lower()
+                try:
+                    st = os.stat(abs_p)
+                    with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                tags = set(extract_frontmatter_tags(raw))
+                if tags & _SENSITIVE_PROFILE_TAGS:
+                    continue
+                is_profile_stem = stem in {"profile", "about", "about-me", "me"}
+                if not is_profile_stem and "profile" not in tags:
+                    continue
+                meta, _ = parse_frontmatter(raw)
+                candidates.append((1 if is_profile_stem else 0, st.st_mtime, fname, meta, raw))
+
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, _, fname, meta, raw in candidates[:2]:
+            if remaining <= 60:
+                break
+            meta_bits = []
+            for key in ("as_of", "updated", "expires"):
+                val = str(meta.get(key) or "").strip()
+                if val:
+                    meta_bits.append(f"{key}: {val}")
+            summary = str(meta.get("summary") or "").strip()
+            snippet = _condense_markdown(raw, min(220, remaining))
+            if summary and summary.lower() not in snippet.lower():
+                snippet = _truncate_text(f"{summary}; {snippet}" if snippet else summary, min(220, remaining))
+            if snippet:
+                prefix = f"[{', '.join(meta_bits)}] " if meta_bits else ""
+                entry = f"{prefix}{snippet}"
+                parts.append(entry)
+                remaining -= len(entry) + 3
+
+    ways_md = os.path.join(KNOWLEDGE_DIR, "ways-of-work.md")
+    if os.path.isfile(ways_md) and remaining > 80:
+        try:
+            with open(ways_md, "r", encoding="utf-8", errors="replace") as f:
+                ways = _condense_markdown(f.read(), min(140, remaining))
+            if ways:
+                parts.append(f"Prefs: {ways}")
+        except OSError:
+            pass
+
+    return _truncate_text(" | ".join(parts), max_chars)
+
+
+def collect_context_tool(tool_name: str, cwd: str | None = None, vault_dir: str | None = None) -> str:
+    """Collect read-only situational context for the named tool."""
+    if tool_name == "workspace":
+        return collect_workspace_context(cwd=cwd)
+    if tool_name == "system":
+        return collect_system_context(cwd=cwd)
+    if tool_name == "person":
+        return collect_person_context(vault_dir=vault_dir)
+    return ""
+
+
+def find_decision_model(models: list[dict], override: str | None = None) -> tuple[str, dict | None]:
+    """Find a Laya decision model from server models without exiting if absent."""
+    dec_override = override or os.environ.get("LLAMA_DECISION_MODEL")
+    if dec_override:
+        for m in models:
+            if m.get("id") == dec_override:
+                return dec_override, m
+        return dec_override, None
+    for m in models:
+        arch = m.get("architecture") or {}
+        if "decisions" in (arch.get("output_modalities") or []):
+            return m["id"], m
+    return "", None
+
+
+def should_use_laya_for_context(
+    mode: str,
+    models: list[dict],
+    cfg: dict | None = None,
+    dec_override: str | None = None,
+) -> tuple[bool, str, dict | None]:
+    """Decide whether to route context tools via Laya or zero-swap heuristics."""
+    dec_model, dec_info = find_decision_model(models, override=dec_override)
+    if not dec_model:
+        return False, "", None
+    if mode == "laya":
+        return True, dec_model, dec_info
+    if mode == "auto":
+        models_max = configured_models_max(cfg)
+        dec_loaded = ((dec_info or {}).get("status") or {}).get("value") == "loaded"
+        if models_max == 1 and not dec_loaded:
+            return False, dec_model, dec_info
+        return True, dec_model, dec_info
+    return False, dec_model, dec_info
+
+
+def route_context_tools_heuristic(prompt: str, allow_person: bool = True) -> list[str]:
+    """Select situational context tools using fast zero-LLM regex matching."""
+    selected: list[str] = []
+    if _WORKSPACE_CONTEXT_RE.search(prompt):
+        selected.append("workspace")
+    if _SYSTEM_CONTEXT_RE.search(prompt):
+        selected.append("system")
+    if allow_person and _PERSON_CONTEXT_RE.search(prompt):
+        selected.append("person")
+    return selected
+
+
+def route_context_tools_laya(
+    base_url: str,
+    model_id: str,
+    prompt: str,
+    candidate_tools: tuple[str, ...] = ("workspace", "system", "person"),
+    threshold: float = 0.50,
+    timeout: int = 30,
+) -> list[tuple[str, float]]:
+    """Score which situational context tools are needed via a single batched /v1/systemone call."""
+    questions = {
+        f"ctx__{name}": {"type": "noul", "instructions": AI_CONTEXT_TOOLS[name]["question"]}
+        for name in candidate_tools
+        if name in AI_CONTEXT_TOOLS
+    }
+    if not questions:
+        return []
+
+    norm = normalize_for_decision(prompt, filename="", max_chars=900)
+    if len(norm) < 3:
+        norm = prompt.strip()[:900]
+
+    resp = call_systemone(base_url, model_id, norm, questions, timeout=timeout)
+    answers = resp.get("answers") or {}
+    hits: list[tuple[str, float]] = []
+    for name in candidate_tools:
+        if name not in AI_CONTEXT_TOOLS:
+            continue
+        score = float((answers.get(f"ctx__{name}") or {}).get("noul") or 0.0)
+        if score >= threshold:
+            hits.append((name, round(score, 2)))
+    hits.sort(key=lambda item: item[1], reverse=True)
+    return hits

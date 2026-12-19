@@ -23,24 +23,28 @@ SYSTEM_PROMPT = (
 
 def usage(file=sys.stdout) -> None:
     print(
-        "Usage: ai [-r|--reply ID] [--history] [-t|--think] [-k|--kb] [--no-kb] [--tag [TAG|auto]] [-a|--auto-tag] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
+        "Usage: ai [-r|--reply ID] [--history] [-t|--think] [-k|--kb] [--no-kb] [--context [MODE|TOOLS]] [--no-context] [--tag [TAG|auto]] [-a|--auto-tag] [--group GRP] [-d DIR] [-m MODEL] [--] <question...>\n"
         "\n"
         "Ask a quick question using the local llama.cpp server\n"
         "(auto-starts `llama service start` if not running).\n"
-        "Automatically uses relevant notes from ~/.config/ai-knowledge/ and your notes folder.\n"
+        "Includes minimal runtime context (date/time, OS, shell, cwd) and routes\n"
+        "workspace/system/person context + ~/.config/ai-knowledge/ and notes.\n"
         "\n"
         "Options:\n"
-        "  -r, --reply ID      Continue conversation from a previous answer ID (24h history)\n"
-        "      --history       Show saved answers from the last 24 hours with their short IDs\n"
-        "  -m, --model MODEL   Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
-        "      --tag [TAG]     Answer using cached files tagged with TAG (omit TAG or use 'auto' to detect via Laya)\n"
-        "  -a, --auto-tag      Automatically detect relevant tag(s) for the question via Laya\n"
-        "      --group GROUP   Answer using cached files in GROUP (from aitag)\n"
-        "  -d, --dir DIR       Restrict --tag/--group lookup to files under DIR\n"
-        "  -t, --think         Enable reasoning/thinking output\n"
-        "  -k, --kb            Force-include internal knowledge summary\n"
-        "      --no-kb         Disable internal knowledge lookup\n"
-        "  -h, --help          Show this help message",
+        "  -r, --reply ID         Continue conversation from a previous answer ID (24h history)\n"
+        "      --history          Show saved answers from the last 24 hours with their short IDs\n"
+        "  -m, --model MODEL      Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
+        "      --context [MODE]   Context mode: auto (default), laya, minimal, always, off,\n"
+        "                         or comma-separated tools (workspace,system,person)\n"
+        "      --no-context       Disable all runtime and situational context\n"
+        "      --tag [TAG]        Answer using cached files tagged with TAG (omit TAG or use 'auto' to detect via Laya)\n"
+        "  -a, --auto-tag         Automatically detect relevant tag(s) for the question via Laya\n"
+        "      --group GROUP      Answer using cached files in GROUP (from aitag)\n"
+        "  -d, --dir DIR          Restrict --tag/--group lookup to files under DIR\n"
+        "  -t, --think            Enable reasoning/thinking output\n"
+        "  -k, --kb               Force-include internal knowledge summary\n"
+        "      --no-kb            Disable internal knowledge and personal profile lookup\n"
+        "  -h, --help             Show this help message",
         file=file,
     )
 
@@ -88,11 +92,32 @@ def get_known_and_indexed_tags(scope_dir: str | None = None) -> tuple[set[str], 
     return known_tags, indexed_tags
 
 
+def _parse_context_spec(raw: str) -> str | None:
+    val = raw.strip().lower()
+    if not val:
+        return None
+    if val in local_ai_kb.AI_CONTEXT_MODES:
+        return val
+    parts = [p.strip() for p in val.split(",") if p.strip()]
+    if parts and all(p in local_ai_kb.AI_CONTEXT_TOOLS for p in parts):
+        return ",".join(dict.fromkeys(parts))
+    return None
+
+
 def parse_args(argv: list[str]) -> dict:
+    default_ctx_mode = (
+        os.environ.get("AI_CONTEXT_MODE")
+        or local_ai_kb.load_server_config().get("ai_context_mode")
+        or "auto"
+    )
+    if _parse_context_spec(str(default_ctx_mode)) is None:
+        default_ctx_mode = "auto"
+
     opts = {
         "think": False,
         "force_kb": False,
         "use_kb": True,
+        "context_mode": str(default_ctx_mode).strip().lower(),
         "tags": [],
         "auto_tag": False,
         "group": None,
@@ -136,6 +161,28 @@ def parse_args(argv: list[str]) -> dict:
             i += 1
         elif arg == "--no-kb":
             opts["use_kb"] = False
+            i += 1
+        elif arg == "--no-context":
+            opts["context_mode"] = "off"
+            i += 1
+        elif arg == "--context":
+            if i + 1 < len(argv):
+                parsed_ctx = _parse_context_spec(argv[i + 1])
+                has_more = (i + 2 < len(argv)) or (not sys.stdin.isatty())
+                if parsed_ctx is not None and has_more:
+                    opts["context_mode"] = parsed_ctx
+                    i += 2
+                    continue
+            opts["context_mode"] = "always"
+            i += 1
+        elif arg.startswith("--context="):
+            raw_ctx = arg.split("=", 1)[1]
+            parsed_ctx = _parse_context_spec(raw_ctx)
+            if parsed_ctx is None:
+                valid = ", ".join((*local_ai_kb.AI_CONTEXT_MODES, *local_ai_kb.AI_CONTEXT_TOOLS.keys()))
+                print(f"Error: invalid --context value '{raw_ctx}' (expected {valid})", file=sys.stderr)
+                sys.exit(2)
+            opts["context_mode"] = parsed_ctx
             i += 1
         elif arg in ("-a", "--auto-tag"):
             opts["auto_tag"] = True
@@ -346,22 +393,7 @@ def infer_tags_for_question(
         )
         return []
 
-    dec_override = os.environ.get("LLAMA_DECISION_MODEL")
-    dec_model = ""
-    dec_info = None
-    if dec_override:
-        dec_model = dec_override
-        for m in models:
-            if m.get("id") == dec_override:
-                dec_info = m
-                break
-    else:
-        for m in models:
-            arch = m.get("architecture") or {}
-            if "decisions" in (arch.get("output_modalities") or []):
-                dec_model, dec_info = m["id"], m
-                break
-
+    dec_model, dec_info = local_ai_kb.find_decision_model(models)
     if not dec_model:
         print("(auto-tag: no Laya decision model available)", file=sys.stderr, flush=True)
         return []
@@ -442,6 +474,74 @@ def print_history(entries: list[dict], now: float | None = None) -> None:
         print(f"{sqid}{parent}  ({age})  Q: {q_preview}  |  A: {a_preview}")
 
 
+_CONTEXT_LABELS = {
+    "workspace": "Workspace",
+    "system": "System",
+    "person": "User profile",
+}
+
+
+def resolve_ai_context(
+    base_url: str,
+    models: list[dict],
+    prompt: str,
+    opts: dict,
+    cwd: str | None = None,
+) -> tuple[str, str, list[str], str]:
+    mode = (opts.get("context_mode") or "auto").strip().lower()
+    if mode == "off":
+        return "", "", [], ""
+
+    runtime_context = local_ai_kb.collect_minimal_context(cwd=cwd)
+    allow_person = bool(opts.get("use_kb", True))
+    candidate_tools = tuple(
+        t for t in local_ai_kb.AI_CONTEXT_TOOLS if t != "person" or allow_person
+    )
+
+    selected_tools: list[str] = []
+    router_label = "context"
+
+    if mode == "minimal":
+        selected_tools = []
+    elif mode == "always":
+        selected_tools = list(candidate_tools)
+    elif mode not in local_ai_kb.AI_CONTEXT_MODES:
+        selected_tools = [t.strip() for t in mode.split(",") if t.strip() in local_ai_kb.AI_CONTEXT_TOOLS]
+    else:
+        use_laya, dec_model, dec_info = local_ai_kb.should_use_laya_for_context(mode, models)
+        if use_laya:
+            dec_status = ((dec_info or {}).get("status") or {}).get("value")
+            if dec_info is not None and dec_status != "loaded":
+                print(f"(loading {dec_model}...)", file=sys.stderr, flush=True)
+            try:
+                hits = local_ai_kb.route_context_tools_laya(
+                    base_url,
+                    dec_model,
+                    prompt,
+                    candidate_tools=candidate_tools,
+                )
+                selected_tools = [t for t, _ in hits]
+                router_label = "context/laya"
+            except local_ai_kb.SystemOneError as e:
+                print(f"(context routing failed: {e}; using heuristic)", file=sys.stderr, flush=True)
+                selected_tools = local_ai_kb.route_context_tools_heuristic(prompt, allow_person=allow_person)
+        else:
+            if mode == "laya":
+                print("(context: no Laya decision model available; using heuristic)", file=sys.stderr, flush=True)
+            selected_tools = local_ai_kb.route_context_tools_heuristic(prompt, allow_person=allow_person)
+
+    blocks: list[str] = []
+    used_tools: list[str] = []
+    for tool in selected_tools:
+        ctx_text = local_ai_kb.collect_context_tool(tool, cwd=cwd)
+        if ctx_text:
+            label = _CONTEXT_LABELS.get(tool, tool.capitalize())
+            blocks.append(f"{label}: {ctx_text}")
+            used_tools.append(tool)
+
+    return runtime_context, "\n".join(blocks), used_tools, router_label
+
+
 def stream_chat(
     base_url: str,
     model_id: str,
@@ -451,13 +551,20 @@ def stream_chat(
     file_context: str = "",
     notes_context: str = "",
     history: list[dict] | None = None,
+    runtime_context: str = "",
+    extra_context: str = "",
 ) -> str:
     sys_content = SYSTEM_PROMPT
+    if runtime_context:
+        sys_content += f"\n\nRuntime context:\n{runtime_context}"
+    if extra_context:
+        sys_content += f"\n\nLocal context (use if relevant; keep answers brief):\n{extra_context}"
     if kb_text:
         sys_content += f"\n\nInternal knowledge (use if relevant to the user's question):\n{kb_text}"
     if notes_context:
+        date_prefix = f"Today's date is {date.today().isoformat()}. " if not runtime_context else ""
         sys_content += (
-            f"\n\nToday's date is {date.today().isoformat()}. "
+            f"\n\n{date_prefix}"
             "Pay attention to each note's as_of, updated, and expires dates: if a fact (such as an age, price, or "
             "temporary status) may be stale or expired relative to today, explicitly mention when it was "
             "recorded and note that it may have changed.\n"
@@ -465,8 +572,9 @@ def stream_chat(
             f"{notes_context}"
         )
     if file_context:
+        date_prefix = f"Today's date is {date.today().isoformat()}. " if not runtime_context else ""
         sys_content += (
-            f"\n\nToday's date is {date.today().isoformat()}. "
+            f"\n\n{date_prefix}"
             "Pay attention to any as_of, updated, or expires dates in the files below.\n"
             "Tagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
             f"{file_context}"
@@ -605,15 +713,17 @@ def main() -> None:
         base_url, models = local_ai_kb.ensure_server()
         model_id, model_info = local_ai_kb.pick_best_text_model(models, opts["model"])
 
-        status_val = ((model_info or {}).get("status") or {}).get("value")
-        if model_info is not None and status_val != "loaded":
-            print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
-
         if history_chain:
             if len(history_chain) > 1:
                 print(f"(reply: {opts['reply_to']}, {len(history_chain)} prior turns)", file=sys.stderr, flush=True)
             else:
                 print(f"(reply: {opts['reply_to']})", file=sys.stderr, flush=True)
+
+        runtime_context, extra_context, used_ctx_tools, ctx_router = resolve_ai_context(
+            base_url, models, opts["prompt"], opts
+        )
+        if used_ctx_tools:
+            print(f"({ctx_router}: {', '.join(used_ctx_tools)})", file=sys.stderr, flush=True)
 
         kb_text = ""
         notes_context = ""
@@ -644,6 +754,10 @@ def main() -> None:
             )
             print(f"(using {', '.join(used_names)})", file=sys.stderr, flush=True)
 
+        status_val = ((model_info or {}).get("status") or {}).get("value")
+        if model_info is not None and status_val != "loaded":
+            print(f"(loading {model_id}...)", file=sys.stderr, flush=True)
+
         answer_text = stream_chat(
             base_url,
             model_id,
@@ -653,6 +767,8 @@ def main() -> None:
             file_context,
             notes_context,
             history=history_chain,
+            runtime_context=runtime_context,
+            extra_context=extra_context,
         )
         if answer_text:
             try:

@@ -444,5 +444,141 @@ class TestAiHistory(unittest.TestCase):
                 local_ai_kb.AI_HISTORY_DB = orig_db
 
 
+class TestContextToolsAndRouting(unittest.TestCase):
+    def test_collect_datetime_and_minimal_context(self) -> None:
+        from datetime import datetime, timezone, timedelta
+
+        fixed_dt = datetime(2026, 12, 19, 10, 57, tzinfo=timezone(timedelta(hours=-5), name="EST"))
+        with (
+            mock.patch.object(local_ai_kb, "detect_timezone_name", return_value="America/New_York"),
+            mock.patch.object(local_ai_kb, "detect_os", return_value="Arch Linux"),
+            mock.patch.dict(os.environ, {"SHELL": "/usr/bin/fish"}),
+        ):
+            dt_str = local_ai_kb.collect_datetime_context(now=fixed_dt)
+            self.assertEqual(dt_str, "Saturday, 2026-12-19 10:57 EST (UTC-05:00, America/New_York)")
+            min_str = local_ai_kb.collect_minimal_context(cwd=os.path.expanduser("~"), now=fixed_dt)
+            self.assertIn("Now: Saturday, 2026-12-19 10:57 EST (UTC-05:00, America/New_York)", min_str)
+            self.assertIn("OS: Arch Linux", min_str)
+            self.assertIn("Shell: fish", min_str)
+            self.assertIn("CWD: ~", min_str)
+
+    def test_collect_workspace_and_system_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "README.md"), "w", encoding="utf-8") as f:
+                f.write("hello")
+
+            def fake_git(target, args):
+                if args == ["rev-parse", "--show-toplevel"]:
+                    return tmp + "\n"
+                if args == ["rev-parse", "--abbrev-ref", "HEAD"]:
+                    return "main\n"
+                if args == ["status", "--porcelain"]:
+                    return " M bin/ai\n?? notes.txt\n"
+                return None
+
+            with (
+                mock.patch.object(local_ai_kb.shutil, "which", return_value="/usr/bin/git"),
+                mock.patch.object(local_ai_kb, "_run_git_brief", side_effect=fake_git),
+            ):
+                ws = local_ai_kb.collect_workspace_context(cwd=tmp, max_chars=360)
+                self.assertIn("Git:", ws)
+                self.assertIn("(main, 1 modified, 1 untracked)", ws)
+                self.assertIn("Files: README.md", ws)
+                self.assertLessEqual(len(ws), 360)
+
+            sys_ctx = local_ai_kb.collect_system_context(cwd=tmp, max_chars=320)
+            self.assertIn("OS:", sys_ctx)
+            self.assertIn("Disk:", sys_ctx)
+            self.assertLessEqual(len(sys_ctx), 320)
+
+    def test_collect_person_context_excludes_sensitive_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kb_dir = os.path.join(tmp, "kb")
+            vault_dir = os.path.join(tmp, "vault")
+            os.makedirs(kb_dir)
+            os.makedirs(vault_dir)
+
+            with open(os.path.join(kb_dir, "profile.md"), "w", encoding="utf-8") as f:
+                f.write("# Profile\n- Name: Ada Lovelace\n- Location: London\n")
+            with open(os.path.join(kb_dir, "ways-of-work.md"), "w", encoding="utf-8") as f:
+                f.write("# Prefs\n- Keep terminal answers brief\n")
+            with open(os.path.join(vault_dir, "Profile.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntags: [profile]\nupdated: 2026-12-18\n---\nEnjoys espresso and Neovim.\n")
+            with open(os.path.join(vault_dir, "WiFi.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntags: [profile, credentials]\n---\nSECRET_WIFI_PASS_123\n")
+            with open(os.path.join(vault_dir, "passwords.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntags: [profile]\n---\nSECRET_DB_PASS_456\n")
+
+            orig_kb = local_ai_kb.KNOWLEDGE_DIR
+            local_ai_kb.KNOWLEDGE_DIR = kb_dir
+            try:
+                person = local_ai_kb.collect_person_context(max_chars=420, vault_dir=vault_dir)
+            finally:
+                local_ai_kb.KNOWLEDGE_DIR = orig_kb
+
+            self.assertIn("Ada Lovelace", person)
+            self.assertIn("espresso", person)
+            self.assertNotIn("SECRET_WIFI_PASS_123", person)
+            self.assertNotIn("SECRET_DB_PASS_456", person)
+            self.assertLessEqual(len(person), 420)
+
+    def test_configured_models_max_and_laya_routing_policy(self) -> None:
+        self.assertEqual(
+            local_ai_kb.configured_models_max({"llama_service_args": ["--threads", "6", "--models-max", "1"]}),
+            1,
+        )
+        self.assertEqual(
+            local_ai_kb.configured_models_max({"llama_service_args": ["--models-max=2"]}),
+            2,
+        )
+        self.assertIsNone(local_ai_kb.configured_models_max({"llama_service_args": ["--threads", "6"]}))
+
+        models_unloaded = [
+            {"id": "laya", "architecture": {"output_modalities": ["decisions"]}, "status": {"value": "unloaded"}},
+            {"id": "qwen", "architecture": {"output_modalities": ["text"]}, "status": {"value": "loaded"}},
+        ]
+        models_loaded = [
+            {"id": "laya", "architecture": {"output_modalities": ["decisions"]}, "status": {"value": "loaded"}},
+        ]
+        cfg_1 = {"llama_service_args": ["--models-max", "1"]}
+        cfg_2 = {"llama_service_args": ["--models-max", "2"]}
+
+        # auto skips unloaded Laya when models_max == 1, uses it when loaded or models_max == 2
+        self.assertEqual(local_ai_kb.should_use_laya_for_context("auto", models_unloaded, cfg=cfg_1)[0], False)
+        self.assertEqual(local_ai_kb.should_use_laya_for_context("auto", models_loaded, cfg=cfg_1)[0], True)
+        self.assertEqual(local_ai_kb.should_use_laya_for_context("auto", models_unloaded, cfg=cfg_2)[0], True)
+        # explicit laya mode always uses Laya when present
+        self.assertEqual(local_ai_kb.should_use_laya_for_context("laya", models_unloaded, cfg=cfg_1)[0], True)
+        # missing decision model -> False
+        self.assertEqual(local_ai_kb.should_use_laya_for_context("laya", [{"id": "qwen"}], cfg=cfg_1)[0], False)
+
+    def test_heuristic_and_laya_context_routing(self) -> None:
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("what is the tallest mountain"), [])
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("what is the day today?"), [])
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("what git branch am I on?"), ["workspace"])
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("how much RAM and disk space left?"), ["system"])
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("where do I live?"), ["person"])
+        self.assertEqual(local_ai_kb.route_context_tools_heuristic("where do I live?", allow_person=False), [])
+
+        fake_resp = {
+            "answers": {
+                "ctx__workspace": {"noul": 0.88},
+                "ctx__system": {"noul": 0.12},
+                "ctx__person": {"noul": 0.61},
+            }
+        }
+        with mock.patch.object(local_ai_kb, "call_systemone", return_value=fake_resp) as mock_call:
+            hits = local_ai_kb.route_context_tools_laya(
+                "http://127.0.0.1:9931",
+                "laya",
+                "where is my project repo?",
+            )
+            mock_call.assert_called_once()
+            _, _, state, questions = mock_call.call_args[0]
+            self.assertIn("where is my project repo?", state)
+            self.assertEqual(set(questions.keys()), {"ctx__workspace", "ctx__system", "ctx__person"})
+        self.assertEqual(hits, [("workspace", 0.88), ("person", 0.61)])
+
+
 if __name__ == "__main__":
     unittest.main()

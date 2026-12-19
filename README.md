@@ -12,7 +12,7 @@ Built for **local-model, loopback-only inference** (`127.0.0.1` / `::1` / `local
 
 | Command | Model | Purpose |
 | :--- | :--- | :--- |
-| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, 24h follow-ups (`-r ID`, `--history`), or Q&A from tagged files (`--tag [tag]`, `--auto-tag`, `--group`) |
+| `ai` | Local text LLM | Quick terminal Q&A, piped diffs/logs, 24h follow-ups (`-r ID`, `--history`), runtime & routed local context (`--context`, `--no-context`), or Q&A from tagged files (`--tag [tag]`, `--auto-tag`, `--group`) |
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
