@@ -2561,7 +2561,10 @@ def route_context_tools_laya(
 DEFAULT_DIARY_AFTER = "20:00"
 LEARN_PASS_THRESHOLD = 0.80
 SUPPORTED_LEARN_VIEWERS = ("auto", "glow", "tdf", "less", "cat")
-_QUIZ_HEADING_RE = re.compile(r"^##\s+(?:Quiz|Test|Questions)\b.*$", re.MULTILINE | re.IGNORECASE)
+_QUIZ_HEADING_RE = re.compile(
+    r"^##\s+(?:Quiz|Test|Questions|Exercises|Tasks|Challenges|Practice)\b.*$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
 
 def get_ainote_state_path() -> str:
@@ -2626,36 +2629,72 @@ def _natural_sort_key(path_str: str) -> list:
     return parts
 
 
-def strip_quiz_section(raw_md: str) -> str:
-    """Return study-ready Markdown with frontmatter and ## Quiz section removed."""
-    meta, body = parse_frontmatter(raw_md)
-    m = _QUIZ_HEADING_RE.search(body)
-    if m:
-        body_start = m.end()
-        next_h2 = re.search(r"^##\s+", body[body_start:], re.MULTILINE)
-        if next_h2:
-            study_body = body[: m.start()].rstrip() + "\n\n" + body[body_start + next_h2.start() :].lstrip("\n")
-        else:
-            study_body = body[: m.start()].rstrip()
-    else:
-        study_body = body.strip()
+def _split_assessment_sections(body: str) -> tuple[str, list[str]]:
+    """Separate study prose from all ## Quiz / Exercises / Tasks / Challenges sections (ignoring fences)."""
+    lines = body.splitlines(keepends=True)
+    study_parts: list[str] = []
+    assess_sections: list[str] = []
+    cur_assess: list[str] | None = None
+    in_fence = False
 
-    study_body = study_body.strip()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            if cur_assess is not None:
+                cur_assess.append(line)
+            else:
+                study_parts.append(line)
+            continue
+
+        if not in_fence and re.match(r"^##\s+", line):
+            if _QUIZ_HEADING_RE.match(stripped):
+                if cur_assess is not None:
+                    assess_sections.append("".join(cur_assess))
+                cur_assess = []
+                continue
+            if cur_assess is not None:
+                assess_sections.append("".join(cur_assess))
+                cur_assess = None
+
+        if cur_assess is not None:
+            cur_assess.append(line)
+        else:
+            study_parts.append(line)
+
+    if cur_assess is not None:
+        assess_sections.append("".join(cur_assess))
+
+    return "".join(study_parts), assess_sections
+
+
+def strip_quiz_section(raw_md: str) -> str:
+    """Return study-ready Markdown with frontmatter and all ## Quiz/Exercises/Challenges sections removed."""
+    meta, body = parse_frontmatter(raw_md)
+    study_body, _ = _split_assessment_sections(body)
+    study_body = re.sub(r"\n{3,}", "\n\n", study_body).strip()
     title = str(meta.get("title") or "").strip()
     if title and not re.search(r"^#\s+", study_body, re.MULTILINE):
         study_body = f"# {title}\n\n{study_body}" if study_body else f"# {title}"
     return study_body.rstrip() + "\n" if study_body else ""
 
 
+def _infer_entry_function(starter_code: str) -> str:
+    m = re.search(
+        r"\bexport\s+(?:async\s+)?(?:function\s+([A-Za-z_$][A-Za-z0-9_$]*)|(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=)",
+        starter_code or "",
+    )
+    if m:
+        return m.group(1) or m.group(2) or ""
+    return ""
+
+
 def parse_lesson_quiz(raw_md: str) -> list[dict]:
-    """Parse ## Quiz section into structured multiple-choice and short-answer questions."""
+    """Parse ## Quiz / Exercises / Challenges sections into mcq, short, freetext, and bun code tasks."""
     _, body = parse_frontmatter(raw_md)
-    m = _QUIZ_HEADING_RE.search(body)
-    if not m:
+    _, assess_sections = _split_assessment_sections(body)
+    if not assess_sections:
         return []
-    sec_start = m.end()
-    next_h2 = re.search(r"^##\s+", body[sec_start:], re.MULTILINE)
-    quiz_text = body[sec_start : sec_start + next_h2.start()] if next_h2 else body[sec_start:]
 
     questions: list[dict] = []
     current: dict | None = None
@@ -2664,58 +2703,158 @@ def parse_lesson_quiz(raw_md: str) -> list[dict]:
         nonlocal current
         if current is None:
             return
-        if current["options"] and current["correct_indices"]:
+        desc = "\n".join(current["desc_lines"]).strip()
+        current["description"] = desc
+        explicit = (current.get("explicit_type") or "").lower()
+        has_code_tests = bool(current.get("open_tests") or current.get("hidden_tests"))
+        if has_code_tests or explicit == "code":
+            current["type"] = "code"
+            if not current.get("entry") and current.get("starter"):
+                current["entry"] = _infer_entry_function(current["starter"])
+            questions.append(current)
+        elif explicit in ("freetext", "free-text", "open", "essay") or (
+            current.get("rubric") and not current["options"]
+        ):
+            current["type"] = "freetext"
+            questions.append(current)
+        elif current["options"] and current["correct_indices"]:
             current["type"] = "mcq"
             questions.append(current)
-        elif current["answer"]:
+        elif current["answer"] or current["reference"]:
+            if not current["answer"]:
+                current["answer"] = current["reference"]
             current["type"] = "short"
             questions.append(current)
         current = None
 
-    for raw_line in quiz_text.splitlines():
-        line = raw_line.rstrip()
-        stripped = line.strip()
-        if not stripped:
-            continue
+    for quiz_text in assess_sections:
+        in_fence = False
+        fence_lang = ""
+        fence_role = ""
+        fence_lines: list[str] = []
 
-        q_num = re.match(r"^\s*\d+[.)]\s+(.+)$", line)
-        q_head = re.match(r"^#{3,4}\s+(?:Q\d+[:.)]?\s*|\d+[.)]\s*)?(.+)$", stripped, re.IGNORECASE)
-        if q_num or q_head:
-            flush()
-            prompt_txt = (q_num.group(1) if q_num else q_head.group(1)).strip()
-            current = {
-                "prompt": prompt_txt,
-                "options": [],
-                "correct_indices": [],
-                "answer": "",
-                "explanation": "",
-            }
-            continue
+        for raw_line in quiz_text.splitlines():
+            line = raw_line.rstrip()
+            stripped = line.strip()
 
-        if current is None:
-            continue
+            if in_fence:
+                if stripped == "```":
+                    block = "\n".join(fence_lines).rstrip() + ("\n" if fence_lines else "")
+                    if current is not None:
+                        role_l = fence_role.lower()
+                        lang_l = fence_lang.lower()
+                        if role_l in ("starter", "template", "solution"):
+                            current["starter"] = block
+                            if lang_l in ("ts", "typescript", "js", "javascript"):
+                                current["lang"] = "js" if lang_l in ("js", "javascript") else "ts"
+                        elif role_l in ("open-tests", "open-test", "open", "tests", "test"):
+                            current["open_tests"] = block
+                            current["open_tests_format"] = "json" if lang_l == "json" else "bun"
+                            if lang_l in ("ts", "typescript", "js", "javascript"):
+                                current["lang"] = "js" if lang_l in ("js", "javascript") else "ts"
+                        elif role_l in ("hidden-tests", "hidden-test", "hidden"):
+                            current["hidden_tests"] = block
+                            current["hidden_tests_format"] = "json" if lang_l == "json" else "bun"
+                            if lang_l in ("ts", "typescript", "js", "javascript"):
+                                current["lang"] = "js" if lang_l in ("js", "javascript") else "ts"
+                    in_fence = False
+                    fence_lang = ""
+                    fence_role = ""
+                    fence_lines = []
+                else:
+                    fence_lines.append(raw_line)
+                continue
 
-        opt_m = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$", line)
-        if opt_m:
-            is_correct = opt_m.group(1).lower() == "x"
-            opt_text = opt_m.group(2).strip()
-            idx = len(current["options"])
-            current["options"].append(opt_text)
-            if is_correct:
-                current["correct_indices"].append(idx)
-            continue
+            if stripped.startswith("```"):
+                info = stripped[3:].strip()
+                parts = info.split()
+                fence_lang = parts[0] if parts else ""
+                fence_role = parts[1] if len(parts) > 1 else ""
+                fence_lines = []
+                in_fence = True
+                continue
 
-        ans_m = re.match(r"^\s*>?\s*(?:\*\*)?Answer(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
-        if ans_m:
-            current["answer"] = ans_m.group(1).strip()
-            continue
+            if not stripped:
+                continue
 
-        exp_m = re.match(r"^\s*>?\s*(?:\*\*)?Explanation(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
-        if exp_m:
-            current["explanation"] = exp_m.group(1).strip()
-            continue
+            q_num = re.match(r"^\s*\d+[.)]\s+(.+)$", line)
+            q_head = re.match(r"^#{3,4}\s+(?:Q\d+[:.)]?\s*|\d+[.)]\s*)?(.+)$", stripped, re.IGNORECASE)
+            if q_num or q_head:
+                flush()
+                prompt_txt = (q_num.group(1) if q_num else q_head.group(1)).strip()
+                inferred_type = ""
+                if re.match(r"^(?:code|coding)\s*:", prompt_txt, re.IGNORECASE):
+                    inferred_type = "code"
+                elif re.match(r"^(?:free[-\s]?text|open|essay)\s*:", prompt_txt, re.IGNORECASE):
+                    inferred_type = "freetext"
+                current = {
+                    "prompt": prompt_txt,
+                    "desc_lines": [],
+                    "description": "",
+                    "explicit_type": inferred_type,
+                    "options": [],
+                    "correct_indices": [],
+                    "answer": "",
+                    "reference": "",
+                    "rubric": "",
+                    "explanation": "",
+                    "lang": "ts",
+                    "entry": "",
+                    "starter": "",
+                    "open_tests": "",
+                    "open_tests_format": "bun",
+                    "hidden_tests": "",
+                    "hidden_tests_format": "bun",
+                }
+                continue
 
-    flush()
+            if current is None:
+                continue
+
+            opt_m = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$", line)
+            if opt_m:
+                is_correct = opt_m.group(1).lower() == "x"
+                opt_text = opt_m.group(2).strip()
+                idx = len(current["options"])
+                current["options"].append(opt_text)
+                if is_correct:
+                    current["correct_indices"].append(idx)
+                continue
+
+            type_m = re.match(r"^\s*>?\s*(?:\*\*)?Type(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+            if type_m:
+                current["explicit_type"] = type_m.group(1).strip().lower()
+                continue
+
+            fn_m = re.match(r"^\s*>?\s*(?:\*\*)?(?:Function|Entry)(?:\*\*)?\s*:\s*`?([A-Za-z_$][A-Za-z0-9_$]*)`?$", stripped, re.IGNORECASE)
+            if fn_m:
+                current["entry"] = fn_m.group(1).strip()
+                continue
+
+            rubric_m = re.match(r"^\s*>?\s*(?:\*\*)?Rubric(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+            if rubric_m:
+                current["rubric"] = rubric_m.group(1).strip()
+                continue
+
+            ref_m = re.match(r"^\s*>?\s*(?:\*\*)?Reference(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+            if ref_m:
+                current["reference"] = ref_m.group(1).strip()
+                continue
+
+            ans_m = re.match(r"^\s*>?\s*(?:\*\*)?Answer(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+            if ans_m:
+                current["answer"] = ans_m.group(1).strip()
+                continue
+
+            exp_m = re.match(r"^\s*>?\s*(?:\*\*)?Explanation(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+            if exp_m:
+                current["explanation"] = exp_m.group(1).strip()
+                continue
+
+            current["desc_lines"].append(stripped)
+
+        flush()
+
     return questions
 
 
@@ -3146,15 +3285,421 @@ def _norm_short_answer(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
-def run_interactive_quiz(questions: list[dict], lesson_title: str) -> tuple[int, int, bool]:
+def _build_bun_test_from_json(raw_json: str, entry_name: str, suite_label: str) -> str:
+    cases = json.loads(raw_json)
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("JSON testcase block must be a non-empty JSON array")
+    fn_key = json.dumps(entry_name or "default")
+    cases_json = json.dumps(cases)
+    label_json = json.dumps(suite_label)
+    return (
+        'import { expect, test } from "bun:test";\n'
+        'import * as mod from "./solution";\n'
+        f"const modRec = mod as Record<string, any>;\n"
+        f"const fn = modRec[{fn_key}] ?? modRec.default ?? Object.values(modRec).find((v) => typeof v === 'function');\n"
+        f"const cases = {cases_json};\n"
+        "for (let i = 0; i < cases.length; i++) {\n"
+        "  const tc = cases[i];\n"
+        f"  const name = tc.name || ({label_json} + ' #' + (i + 1));\n"
+        "  test(name, () => {\n"
+        '    expect(typeof fn).toBe("function");\n'
+        "    const args = Object.prototype.hasOwnProperty.call(tc, 'args') ? (Array.isArray(tc.args) ? tc.args : [tc.args]) : [tc.input];\n"
+        "    expect(fn(...args)).toEqual(tc.expected);\n"
+        "  });\n"
+        "}\n"
+    )
+
+
+def _parse_bun_test_counts(output: str, returncode: int) -> tuple[int, int]:
+    p_m = re.search(r"\b(\d+)\s+pass\b", output)
+    f_m = re.search(r"\b(\d+)\s+fail\b", output)
+    passed = int(p_m.group(1)) if p_m else (1 if returncode == 0 else 0)
+    failed = int(f_m.group(1)) if f_m else (0 if returncode == 0 else 1)
+    return passed, failed
+
+
+def run_bun_code_tests(solution_code: str, task: dict, timeout: int = 15) -> dict:
+    """Execute open and hidden testcases for a coding task using `bun test` in an isolated temp dir."""
+    bun_bin = shutil.which("bun")
+    if not bun_bin:
+        return {
+            "passed": False,
+            "open": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "output": "", "timed_out": False},
+            "hidden": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "timed_out": False},
+            "error": "bun was not found on PATH; install Bun to run JS/TS coding tasks.",
+        }
+
+    lang = (task.get("lang") or "ts").lower()
+    ext = "js" if lang in ("js", "javascript") else "ts"
+    entry = task.get("entry") or _infer_entry_function(solution_code) or _infer_entry_function(task.get("starter") or "")
+
+    open_raw = (task.get("open_tests") or "").strip()
+    hidden_raw = (task.get("hidden_tests") or "").strip()
+    if not open_raw and not hidden_raw:
+        return {
+            "passed": False,
+            "open": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "output": "", "timed_out": False},
+            "hidden": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "timed_out": False},
+            "error": "Coding task has neither open-tests nor hidden-tests defined.",
+        }
+
+    try:
+        open_code = (
+            _build_bun_test_from_json(open_raw, entry, "open")
+            if open_raw and task.get("open_tests_format") == "json"
+            else open_raw
+        )
+        hidden_code = (
+            _build_bun_test_from_json(hidden_raw, entry, "hidden")
+            if hidden_raw and task.get("hidden_tests_format") == "json"
+            else hidden_raw
+        )
+    except ValueError as e:
+        return {
+            "passed": False,
+            "open": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "output": "", "timed_out": False},
+            "hidden": {"ran": False, "passed": False, "pass_count": 0, "fail_count": 0, "timed_out": False},
+            "error": f"Invalid JSON testcase definition: {e}",
+        }
+
+    def _run_suite(tmp_dir: str, fname: str, code_str: str) -> dict:
+        fpath = os.path.join(tmp_dir, fname)
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(code_str)
+        env = os.environ.copy()
+        env["NO_COLOR"] = "1"
+        try:
+            proc = subprocess.run(
+                [bun_bin, "test", fname],
+                cwd=tmp_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=timeout,
+                env=env,
+                check=False,
+            )
+            out = (proc.stdout or "").strip()
+            p_cnt, f_cnt = _parse_bun_test_counts(out, proc.returncode)
+            ok = proc.returncode == 0 and f_cnt == 0
+            return {
+                "ran": True,
+                "passed": ok,
+                "pass_count": p_cnt,
+                "fail_count": f_cnt,
+                "output": out,
+                "timed_out": False,
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ran": True,
+                "passed": False,
+                "pass_count": 0,
+                "fail_count": 1,
+                "output": f"Timed out after {timeout}s (possible infinite loop).",
+                "timed_out": True,
+            }
+
+    open_res = {"ran": False, "passed": True, "pass_count": 0, "fail_count": 0, "output": "", "timed_out": False}
+    hidden_res = {"ran": False, "passed": True, "pass_count": 0, "fail_count": 0, "timed_out": False}
+
+    with tempfile.TemporaryDirectory(prefix="ailearn_bun_") as tmp_dir:
+        with open(os.path.join(tmp_dir, f"solution.{ext}"), "w", encoding="utf-8") as f:
+            f.write(solution_code)
+        if open_code:
+            open_res = _run_suite(tmp_dir, f"open.test.{ext}", open_code)
+        if hidden_code:
+            raw_h = _run_suite(tmp_dir, f"hidden.test.{ext}", hidden_code)
+            hidden_res = {
+                "ran": raw_h["ran"],
+                "passed": raw_h["passed"],
+                "pass_count": raw_h["pass_count"],
+                "fail_count": raw_h["fail_count"],
+                "timed_out": raw_h["timed_out"],
+            }
+
+    overall = (not open_res["ran"] or open_res["passed"]) and (not hidden_res["ran"] or hidden_res["passed"])
+    return {
+        "passed": overall,
+        "open": open_res,
+        "hidden": hidden_res,
+        "error": "",
+    }
+
+
+def grade_freetext_answer(
+    question: dict,
+    user_answer: str,
+    model_override: str | None = None,
+    use_llm: bool = True,
+) -> dict:
+    """Grade a free-text answer against rubric/reference via local LLM (falls back cleanly if unavailable)."""
+    if not user_answer.strip():
+        return {"used_llm": False, "passed": False, "score": 0, "feedback": "Empty answer."}
+    if not use_llm:
+        return {"used_llm": False, "passed": None, "score": None, "feedback": ""}
+
+    try:
+        base_url, models = ensure_server()
+        text_model, tm_info = pick_best_text_model(models, model_override)
+        tm_status = ((tm_info or {}).get("status") or {}).get("value")
+        if tm_info is not None and tm_status != "loaded":
+            print(f"(loading {text_model}...)", file=sys.stderr, flush=True)
+    except SystemExit:
+        return {"used_llm": False, "passed": None, "score": None, "feedback": ""}
+
+    system_prompt = (
+        "You grade a student's free-text answer strictly against the provided question, rubric, and reference.\n"
+        'Return ONLY valid JSON: {"passed": true|false, "score": 0-100, "feedback": "<2-3 concise sentences of specific feedback>"}.\n'
+        "Set passed=true when score >= 70 and the answer covers the core rubric points accurately."
+    )
+    parts = [f"Question: {question['prompt']}"]
+    if question.get("description"):
+        parts.append(f"Details:\n{question['description']}")
+    if question.get("rubric"):
+        parts.append(f"Rubric:\n{question['rubric']}")
+    ref_txt = question.get("reference") or question.get("answer") or ""
+    if ref_txt:
+        parts.append(f"Reference answer:\n{ref_txt}")
+    parts.append(f"Student answer:\n{user_answer.strip()}")
+
+    payload = {
+        "model": text_model,
+        "stream": False,
+        "temperature": 0.1,
+        "max_tokens": 350,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "\n\n".join(parts)},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen_local(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw_resp = (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+        parsed = _extract_first_json_object(raw_resp)
+        if not isinstance(parsed, dict) or "passed" not in parsed:
+            return {"used_llm": False, "passed": None, "score": None, "feedback": ""}
+        score_val = int(parsed.get("score")) if isinstance(parsed.get("score"), (int, float)) else (100 if parsed["passed"] else 0)
+        return {
+            "used_llm": True,
+            "passed": bool(parsed["passed"]),
+            "score": max(0, min(100, score_val)),
+            "feedback": str(parsed.get("feedback") or "").strip(),
+        }
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {"used_llm": False, "passed": None, "score": None, "feedback": ""}
+
+
+def _read_multiline_terminal_input(end_hint: str = "Enter an empty line or 'END' to finish") -> str:
+    print(f"  ({end_hint})", file=sys.stderr)
+    lines: list[str] = []
+    while True:
+        try:
+            ln = input()
+        except EOFError:
+            break
+        if ln.strip() == "END":
+            break
+        if ln == "" and lines:
+            break
+        lines.append(ln)
+    return "\n".join(lines).strip()
+
+
+def _edit_text_in_editor(initial_text: str, suffix: str = ".txt", persist_path: str | None = None) -> str:
+    editor = os.environ.get("EDITOR") or "nvim"
+    if persist_path:
+        os.makedirs(os.path.dirname(persist_path), exist_ok=True)
+        if not os.path.isfile(persist_path):
+            with open(persist_path, "w", encoding="utf-8") as f:
+                f.write(initial_text)
+        subprocess.run([editor, persist_path], check=False)
+        try:
+            with open(persist_path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return initial_text
+
+    with tempfile.NamedTemporaryFile("w+", suffix=suffix, encoding="utf-8", delete=False) as tf:
+        tf.write(initial_text)
+        tmp_path = tf.name
+    try:
+        subprocess.run([editor, tmp_path], check=False)
+        with open(tmp_path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def _run_interactive_code_task(
+    task: dict,
+    lesson_key: str,
+    task_idx: int,
+    use_color: bool,
+    bun_runner_fn=None,
+) -> bool:
+    runner = bun_runner_fn or run_bun_code_tests
+    lang = (task.get("lang") or "ts").lower()
+    ext = "js" if lang in ("js", "javascript") else "ts"
+    starter = task.get("starter") or (
+        f"export function {task.get('entry') or 'solve'}() {{\n  // TODO: implement\n}}\n"
+    )
+
+    if task.get("description"):
+        print(f"  {task['description']}")
+    if task.get("open_tests"):
+        print("\n  --- Open Test Cases ---")
+        for ln in task["open_tests"].strip().splitlines():
+            print(f"  {ln}")
+    if task.get("hidden_tests"):
+        print("  (+ hidden test cases will run automatically on submit)")
+
+    work_root = os.path.expanduser(
+        os.environ.get("AILEARN_WORK_DIR") or os.path.join(os.path.dirname(get_ainote_state_path()), "learn_work")
+    )
+    slug = hashlib.sha256(lesson_key.encode("utf-8")).hexdigest()[:10]
+    sol_path = os.path.join(work_root, slug, f"task_{task_idx}", f"solution.{ext}")
+
+    if os.path.isfile(sol_path):
+        try:
+            with open(sol_path, "r", encoding="utf-8", errors="replace") as f:
+                current_code = f.read()
+        except OSError:
+            current_code = starter
+    else:
+        current_code = starter
+
+    while True:
+        action = (
+            input("\n  [e]dit in $EDITOR, [t]ype/paste code, [r]un tests (bun), [s]kip [e]: ")
+            .strip()
+            .lower()
+            or "e"
+        )
+        if action in ("s", "skip", "q", "quit"):
+            return False
+        if action == "e":
+            current_code = _edit_text_in_editor(current_code, suffix=f".{ext}", persist_path=sol_path)
+            action = "r"
+        elif action == "t":
+            typed = _read_multiline_terminal_input("Paste/type your solution, then enter 'END' on its own line (or Ctrl-D)")
+            if typed:
+                current_code = typed + "\n"
+                os.makedirs(os.path.dirname(sol_path), exist_ok=True)
+                with open(sol_path, "w", encoding="utf-8") as f:
+                    f.write(current_code)
+                action = "r"
+            else:
+                continue
+
+        if action == "r":
+            res = runner(current_code, task)
+            if res.get("error"):
+                print(f"  Error: {res['error']}")
+                continue
+
+            o = res["open"]
+            h = res["hidden"]
+            if o["ran"]:
+                o_lbl = f"Open tests: {o['pass_count']} passed, {o['fail_count']} failed"
+                if o["passed"]:
+                    print(f"  \033[1;32m{o_lbl}\033[0m" if use_color else f"  {o_lbl}")
+                else:
+                    print(f"  \033[1;31m{o_lbl}\033[0m" if use_color else f"  {o_lbl}")
+                    if o.get("output"):
+                        for ln in o["output"].splitlines()[:25]:
+                            print(f"    {ln}")
+            if h["ran"]:
+                if h["passed"]:
+                    h_lbl = f"Hidden tests: {h['pass_count']} passed, 0 failed"
+                    print(f"  \033[1;32m{h_lbl}\033[0m" if use_color else f"  {h_lbl}")
+                else:
+                    timeout_note = " (timed out)" if h.get("timed_out") else ""
+                    h_lbl = f"Hidden tests: {h['pass_count']} passed, {h['fail_count']} failed{timeout_note} (details hidden)"
+                    print(f"  \033[1;31m{h_lbl}\033[0m" if use_color else f"  {h_lbl}")
+
+            if res["passed"]:
+                msg = "\033[1;32mAll tests passed!\033[0m" if use_color else "All tests passed!"
+                print(f"  {msg}")
+                return True
+
+
+def run_interactive_quiz(
+    questions: list[dict],
+    lesson_title: str,
+    model_override: str | None = None,
+    use_llm_grader: bool = True,
+    lesson_key: str = "",
+    bun_runner_fn=None,
+    freetext_grader_fn=None,
+) -> tuple[int, int, bool]:
     use_color = sys.stdout.isatty()
     total = len(questions)
     correct = 0
+    ft_grader = freetext_grader_fn or (
+        lambda q, ans: grade_freetext_answer(q, ans, model_override=model_override, use_llm=use_llm_grader)
+    )
 
-    print(f"\n=== Quiz: {lesson_title} ({total} question{'s' if total != 1 else ''}) ===")
+    print(f"\n=== Assessment: {lesson_title} ({total} item{'s' if total != 1 else ''}) ===")
     for q_idx, q in enumerate(questions, start=1):
+        q_type = q.get("type") or ("mcq" if q.get("options") else "short")
         print(f"\nQ{q_idx}/{total}. {q['prompt']}")
-        if q.get("type") == "mcq" or q.get("options"):
+
+        if q_type == "code":
+            if _run_interactive_code_task(
+                q,
+                lesson_key=lesson_key or lesson_title,
+                task_idx=q_idx,
+                use_color=use_color,
+                bun_runner_fn=bun_runner_fn,
+            ):
+                correct += 1
+        elif q_type == "freetext":
+            if q.get("description"):
+                print(f"  {q['description']}")
+            mode = input("  Answer mode: [t]ype here, [e]dit in $EDITOR [t]: ").strip().lower() or "t"
+            if mode == "e":
+                user_ans = _edit_text_in_editor("", suffix=".md").strip()
+            else:
+                user_ans = _read_multiline_terminal_input("Type your answer; empty line or 'END' to submit")
+
+            verdict = ft_grader(q, user_ans)
+            if verdict.get("used_llm") and verdict.get("passed") is not None:
+                score_s = f" ({verdict['score']}/100)" if verdict.get("score") is not None else ""
+                if verdict["passed"]:
+                    correct += 1
+                    lbl = f"Passed{score_s}!"
+                    print(f"  \033[1;32m{lbl}\033[0m" if use_color else f"  {lbl}")
+                else:
+                    lbl = f"Needs work{score_s}."
+                    print(f"  \033[1;31m{lbl}\033[0m" if use_color else f"  {lbl}")
+                if verdict.get("feedback"):
+                    print(f"  Feedback: {verdict['feedback']}")
+                if q.get("reference") or q.get("answer"):
+                    print(f"  Reference: {q.get('reference') or q.get('answer')}")
+            else:
+                if q.get("rubric"):
+                    print(f"  Rubric: {q['rubric']}")
+                if q.get("reference") or q.get("answer"):
+                    print(f"  Reference: {q.get('reference') or q.get('answer')}")
+                if user_ans:
+                    self_ok = input("  Did your answer satisfy the rubric? [y/N]: ").strip().lower()
+                    if self_ok in ("y", "yes"):
+                        correct += 1
+        elif q_type == "mcq" or q.get("options"):
             opts_list = q["options"]
             for o_idx, opt in enumerate(opts_list):
                 letter = chr(ord("a") + o_idx)
@@ -3195,6 +3740,22 @@ def run_interactive_quiz(questions: list[dict], lesson_title: str) -> tuple[int,
     return correct, total, passed
 
 
+def _format_lesson_task_hint(lesson: dict) -> str:
+    if not lesson.get("has_quiz"):
+        return "auto-quiz"
+    qs = parse_lesson_quiz(lesson.get("raw") or "")
+    counts: dict[str, int] = {}
+    for q in qs:
+        t = q.get("type") or "mcq"
+        counts[t] = counts.get(t, 0) + 1
+    if not counts:
+        return "quiz"
+    if set(counts.keys()) <= {"mcq", "short"}:
+        return "quiz"
+    parts = [f"{counts[k]} {k}" for k in ("mcq", "short", "freetext", "code") if k in counts]
+    return ", ".join(parts)
+
+
 def print_learn_topics_list(learn_dir: str, lessons: list[dict], completed: dict[str, dict]) -> None:
     use_color = sys.stdout.isatty()
     grouped = group_lessons_by_topic(lessons)
@@ -3209,7 +3770,7 @@ def print_learn_topics_list(learn_dir: str, lessons: list[dict], completed: dict
             print(f"\nTopic: {label} ({t_done}/{len(t_lessons)} done)")
         for t_idx, ls in enumerate(t_lessons):
             rel = ls["rel_path"]
-            quiz_hint = "quiz" if ls["has_quiz"] else "auto-quiz"
+            quiz_hint = _format_lesson_task_hint(ls)
             if rel in completed:
                 info = completed[rel]
                 badge = f"[DONE {info.get('score', '?')}]"
@@ -3238,9 +3799,12 @@ def run_learn_session(
     write_quiz: bool = False,
     dry_run: bool = False,
     model_override: str | None = None,
+    use_llm_grader: bool = True,
     today: date | None = None,
     open_viewer_fn=None,
     generate_quiz_fn=None,
+    bun_runner_fn=None,
+    freetext_grader_fn=None,
 ) -> None:
     ref = today or date.today()
     learn_dir = resolve_learn_dir(vault_dir, learn_dir_override)
@@ -3363,7 +3927,15 @@ def run_learn_session(
                 print(f"Saved generated ## Quiz into {lesson['rel_path']}.", file=sys.stderr)
 
         while True:
-            correct, total, passed = run_interactive_quiz(questions, lesson["title"])
+            correct, total, passed = run_interactive_quiz(
+                questions,
+                lesson["title"],
+                model_override=model_override,
+                use_llm_grader=use_llm_grader,
+                lesson_key=lesson["abs_path"],
+                bun_runner_fn=bun_runner_fn,
+                freetext_grader_fn=freetext_grader_fn,
+            )
             pct = round((correct / total) * 100) if total else 0
             if passed:
                 save_learn_completion(learn_dir, lesson["rel_path"], correct, total, ref)

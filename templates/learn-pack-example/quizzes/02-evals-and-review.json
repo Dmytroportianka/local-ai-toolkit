@@ -1,0 +1,37 @@
+{
+  "pass_threshold": 0.8,
+  "questions": [
+    {
+      "id": "q1-deterministic-first",
+      "type": "select_one",
+      "prompt": "When should you use deterministic grading instead of an LLM judge?",
+      "choices": [
+        "Whenever correctness can be checked reproducibly by exact match, choices, or automated tests",
+        "Never — LLM judges are always more accurate",
+        "Only when running on a remote cloud GPU",
+        "Only after deleting your evaluation dataset"
+      ],
+      "answer": 0,
+      "explanation": "Deterministic checks run offline, cost zero tokens, and produce reproducible pass/fail results.",
+      "tags": ["evals", "testing"]
+    },
+    {
+      "id": "q2-review-intervals",
+      "type": "short_text",
+      "prompt": "What are the three spaced-repetition review intervals (in days) used after a missed question?",
+      "answer": ["1, 3, 7", "1 3 7", "1, 3, and 7"],
+      "rubric": "State the 1-day, 3-day, and 7-day spaced review schedule.",
+      "explanation": "Missed items schedule for +1 day, then advance to +3 days and +7 days on consecutive correct retries.",
+      "tags": ["review", "retention"]
+    },
+    {
+      "id": "q3-explain-eval-baseline",
+      "type": "explain",
+      "prompt": "In 2–3 sentences, explain why you should keep a fixed evaluation set before changing a prompt or model.",
+      "rubric": "Must mention: (1) measuring a baseline before changes, (2) comparing pass rate/latency/failure modes on the same examples, and (3) avoiding subjective impressions.",
+      "reference": "A fixed evaluation set gives a reproducible baseline so you can compare pass rate, latency, and failure modes before and after changing a prompt or model instead of relying on gut feel.",
+      "explanation": "Without a fixed benchmark, regressions in edge cases hide behind anecdotal improvements.",
+      "tags": ["evals", "workflow"]
+    }
+  ]
+}

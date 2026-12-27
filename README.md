@@ -16,7 +16,7 @@ Built for **local-model, loopback-only inference** (`127.0.0.1` / `::1` / `local
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
-| `ailearn` | Local text LLM + `tdf`/`glow` | Browse & study ordered `learn/` topics (`ailearn`, `ailearn <id\|topic>`) in `tdf`/PDF viewer or `glow` with quiz-gated unlocking, OR passively generate Markdown CLI tool cards (`--sync`, `--from-history`) |
+| `ailearn` | Offline / Optional AI + `tdf`/`glow`/`bun` | Offline-first local study webapp (`ailearn serve` on `127.0.0.1`) & CLI (`ailearn`, `ailearn <id\|topic>`, `install`, `validate`, `review`) with structured learning packs, SQLite progress/1-3-7d spaced review, deterministic quizzes + `bun test` coding tasks, provider-flexible optional AI feedback, and passive CLI tool cards (`--sync`, `--from-history`) |
 | `ainote` | Local decision model (`Laya`) | Capture thoughts & daily diary into Obsidian/notes with topic splitting, aggressive multi-tagging, `uses`/`grows` resources, `[[wikilinks]]`, timed/manual deletion, startup event hooks, after-8pm diary reminders, and deep review (`--until`, `--diary`, `--diary-config`, `--events`, `--review`) |
 | `aihelp` | *(instant, no LLM)* | Cheat sheet, reindex maintenance table, and live `llama.cpp` + folder status |
 | `opencode-local` | Local text LLM | Launch OpenCode strictly against your local `llama.cpp` server (`--standalone`) |
@@ -48,9 +48,72 @@ local-ai-toolkit/
 ├── SETUP.md                  # Interactive setup & tuning wizard for coding agents
 ├── bin/                      # Portable Python 3 CLI tools (stdlib-only)
 ├── lib/                      # Shared cross-platform config, KB, SQLite, and llama.cpp client helpers
-├── templates/                # Clean starter templates for ~/.config/ai-knowledge/
+├── templates/                # Starter templates for ~/.config/ai-knowledge/ & learn-pack-example/
 └── tests/                    # Unit tests (no LLM server or network required)
 ```
+
+## `ailearn` — Local Study & Mastery (Webapp + CLI)
+
+> Remote AI can answer anything. Answer is not skill.
+
+`ailearn` keeps Markdown/PDF files as the source of truth in `<vault>/learn/<topic>/`, stores progress, quiz attempts, notes, and 1/3/7-day spaced-repetition review state in SQLite (`~/.cache/ailearn/progress.sqlite`), and works **100% offline** with no accounts or cloud sync.
+
+### Quick Start & Study Flow
+
+```bash
+# 1. Validate and install the included example pack (or any folder / GitHub URL)
+ailearn validate templates/learn-pack-example
+ailearn install templates/learn-pack-example
+
+# 2. List topics, lessons, and DONE / NEXT / LOCKED progress
+ailearn
+
+# 3. Study in the local loopback webapp (http://127.0.0.1:8765) OR right in the terminal
+ailearn serve
+ailearn 1 --viewer glow
+
+# 4. Review wrong answers, weak topics/tags, and due repetitions (1, 3, 7 days)
+ailearn review
+```
+
+Example terminal output:
+
+```text
+Pack: templates/learn-pack-example
+  Title:     Local-First AI Systems & Evaluation Basics [local-ai-basics] v1.0.0 (beginner · 1.0h · MIT)
+  Author:    local-ai-toolkit
+  Content:   2 lesson(s), 2 quiz(zes), 6 question(s), pass >= 80%
+  Status:    VALID
+
+Topic: local-ai-basics (0/2 done) [pack · beginner · 1.0h]
+  [1] [NEXT]   local-ai-basics/01-loopback-and-models.md — Loopback Isolation & Model Sizing [3q]
+  [2] [LOCKED] local-ai-basics/02-evals-and-review.md — Deterministic Evals & Spaced Review [3q]
+```
+
+### Learning Pack Format
+
+See [`templates/learn-pack-example/`](templates/learn-pack-example/) for a complete validated pack:
+
+```text
+learn/<topic>/
+  manifest.json        # id, title, author, version, license, level, estimated_hours, pass_threshold, lessons
+  lessons/
+    01-intro.md
+    02-core-model.md
+  quizzes/
+    01-intro.json      # select_one, select_many, fill_blank, short_text, explain, code / code_fix, tags
+    02-core-model.json
+  project/
+    README.md
+    rubric.md
+  sources.md
+```
+
+### AI Provider Privacy Rules (`~/.config/ai-knowledge/ailearn.json`)
+
+- **Not required for core studying**: reading lessons, deterministic quiz grading (`select_one`, `select_many`, `fill_blank`, `code` via `bun test`), unlocking lessons, progress, review scheduling, and pack install/validation all work with `provider: "none"`.
+- **Flexible providers**: `none` (default), `local` (`llama.cpp` loopback), `agy`, `codex`, `claude`, `opencode`, `command`, or `openai-compatible`.
+- **Strict privacy guard**: remote providers require explicit `allow_remote: true` or per-action confirmation, show the provider name before sending, send only the current lesson/question/answer/rubric (never the whole vault), and cache responses locally in SQLite.
 
 ## Security, Privacy & Testing
 

@@ -21,7 +21,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Bytecode compile check
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile lib/local_ai_kb.py bin/* tests/*.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile lib/*.py bin/* tests/*.py
 
       - name: Run unit tests
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v

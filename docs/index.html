@@ -628,20 +628,21 @@
         <div class="tool-panel-head">
           <div class="tool-panel-title">
             <code>ailearn</code>
-            <span class="tool-tagline">Quiz-gated terminal study tracks (tdf/glow) + passive CLI tool card generator</span>
+            <span class="tool-tagline">Offline-first local study webapp (127.0.0.1) &amp; CLI with packs, 1/3/7d review + CLI tool cards</span>
           </div>
-          <span class="cmd-model">Text LLM + tdf / glow</span>
+          <span class="cmd-model">Offline / Optional AI + tdf / glow / bun</span>
         </div>
         <div class="tool-meta-grid">
           <div class="tool-subcard">
             <h4>Why Use It</h4>
-            <p>Serves two complementary learning loops: (1) study your own curated Markdown/PDF lessons inside <code>learn/&lt;topic&gt;/</code> one by one in <code>tdf</code> or <code>glow</code> — hiding quiz answers while reading and unlocking the next lesson only after you pass (&ge;80%); and (2) teach your local AI about your installed CLI tools by generating compact Markdown reference cards.</p>
+            <p>Remote AI can answer anything, but an answer is not skill. <code>ailearn</code> turns Markdown/PDF learning packs in <code>&lt;vault&gt;/learn/&lt;topic&gt;/</code> into a loopback-only local study webapp (<code>127.0.0.1</code>) and CLI with SQLite progress, quiz-gated unlocking (<code>select_one</code>, <code>select_many</code>, <code>fill_blank</code>, <code>short_text</code>, <code>explain</code>, and <code>bun test</code> coding challenges), 1/3/7-day spaced-repetition review, privacy-guarded optional AI feedback (<code>none</code>, <code>local</code>, <code>agy</code>, <code>codex</code>, <code>claude</code>, <code>opencode</code>, <code>command</code>), and passive CLI tool card generation.</p>
           </div>
           <div class="tool-subcard">
             <h4>When to Use It</h4>
             <ul>
-              <li>Working through structured study material (Rust, ML, systems, notes) directly in the terminal with active recall quizzes.</li>
-              <li>Reading <code>.pdf</code> or Markdown lessons via <code>tdf</code> (auto-converts <code>.md</code> via <code>pandoc</code> + <code>groff</code>) or <code>glow -p</code>.</li>
+              <li>Studying structured packs or personal tracks in the browser (<code>ailearn serve</code>) or terminal (<code>tdf</code>/<code>glow</code>) completely offline.</li>
+              <li>Validating and installing shareable learning packs from a local folder or GitHub URL without overwriting existing progress.</li>
+              <li>Drilling wrong answers, weak topics/tags, and due repetitions on a 1 / 3 / 7 day schedule via <code>ailearn review</code>.</li>
               <li>Teaching <code>ai</code> and <code>aicmd</code> about your custom scripts and shell history (<code>--from-history</code>, <code>--sync</code>).</li>
             </ul>
           </div>
@@ -650,23 +651,24 @@
           <h4>How to Use It</h4>
           <div class="tool-examples">
             <div class="tool-example-item">
-              <div class="code-box"><code id="ex-ailearn-1">ailearn</code><button class="copy-btn" data-copy="ex-ailearn-1">Copy</button></div>
-              <div class="tool-example-note">Lists all topics and lessons in <code>&lt;vault&gt;/learn/</code> with numbered IDs and <code>[DONE]</code> / <code>[NEXT]</code> / <code>[LOCKED]</code> badges.</div>
+              <div class="code-box"><code id="ex-ailearn-1">ailearn serve</code><button class="copy-btn" data-copy="ex-ailearn-1">Copy</button></div>
+              <div class="tool-example-note">Opens the local loopback webapp (<code>http://127.0.0.1:8765</code>) with Topics, Lesson reader + notes, Quiz, Review (1/3/7d), and Pack Import screens.</div>
             </div>
             <div class="tool-example-item">
-              <div class="code-box"><code id="ex-ailearn-2">ailearn 1 --viewer tdf</code><button class="copy-btn" data-copy="ex-ailearn-2">Copy</button></div>
-              <div class="tool-example-note">Opens lesson 1 (or pass a topic name like <code>ailearn rust</code>) in <code>tdf</code>, then runs the embedded or LLM-generated quiz to unlock lesson 2.</div>
+              <div class="code-box"><code id="ex-ailearn-2">ailearn validate templates/learn-pack-example &amp;&amp; ailearn install templates/learn-pack-example</code><button class="copy-btn" data-copy="ex-ailearn-2">Copy</button></div>
+              <div class="tool-example-note">Checks manifest, lessons, quizzes, and links, then installs the pack into <code>&lt;vault&gt;/learn/</code> while preserving SQLite progress and notes.</div>
             </div>
             <div class="tool-example-item">
-              <div class="code-box"><code id="ex-ailearn-3">ailearn --from-history 12</code><button class="copy-btn" data-copy="ex-ailearn-3">Copy</button></div>
-              <div class="tool-example-note">Passively reads <code>man</code>, package metadata, and script headers for your top 12 shell commands into <code>~/.config/ai-knowledge/tools/</code>.</div>
+              <div class="code-box"><code id="ex-ailearn-3">ailearn 1 --viewer tdf &amp;&amp; ailearn review</code><button class="copy-btn" data-copy="ex-ailearn-3">Copy</button></div>
+              <div class="tool-example-note">Study lesson 1 right in the terminal (or run <code>ailearn --from-history 12</code> for passive CLI tool cards), then drill weak spots and due repetitions.</div>
             </div>
           </div>
           <div class="flag-pills">
-            <span class="flag-pill">ailearn &lt;id|topic&gt; <span>start lesson session</span></span>
-            <span class="flag-pill">--viewer tdf|glow|auto <span>choose reader</span></span>
-            <span class="flag-pill">--quiz-only / --write <span>quiz directly / save quiz</span></span>
-            <span class="flag-pill">--reset [TARGET] <span>reset progress</span></span>
+            <span class="flag-pill">ailearn serve <span>local 127.0.0.1 webapp</span></span>
+            <span class="flag-pill">install / validate <span>folder or GitHub packs</span></span>
+            <span class="flag-pill">ailearn review <span>wrong answers &amp; 1/3/7d due</span></span>
+            <span class="flag-pill">bun test <span>open + hidden JS/TS tasks</span></span>
+            <span class="flag-pill">provider: none|local|agy|codex|claude <span>privacy opt-in</span></span>
             <span class="flag-pill">--sync / --from-history <span>CLI tool cards</span></span>
           </div>
         </div>

@@ -180,7 +180,7 @@ def main() -> None:
                 ["aicmd", "Text LLM", "Plain English -> runnable shell command with [r]un/[c]opy/[e]dit/[?]explain/[a]refine"],
                 ["aitag", "Laya (dec)", "Tag & group files/PDFs into SQLite + xattrs (--dry-run, --find, --list, --clear)"],
                 ["aisearch", "Text LLM", "Agentic search across PDFs/docs/notes (-d, -k, --tag, --group, --reindex)"],
-                ["ailearn", "Text LLM", "Study learn/ topics one-by-one in tdf/glow with gated quizzes (ailearn [id|topic]), or generate CLI tool cards (--sync, --from-history)"],
+                ["ailearn", "Optional AI", "Local study & mastery webapp/CLI (ailearn [id|topic], serve, install, validate, review) + CLI tool cards (--sync, --from-history)"],
                 ["ainote", "Laya (dec)", "Capture thoughts/diary into notes/Obsidian with aggressive tags, uses/grows resources, [[links]], auto-delete, events, learn quizzes & agy review (--until, --diary, --learn, --events, --review)"],
                 ["opencode-local", "Text LLM", "Offline/zero-cost OpenCode session locked to local llama.cpp"],
                 ["aihelp", "(instant)", "Show this cheat sheet + live server/index status (-s for status only)"],
@@ -203,7 +203,10 @@ def main() -> None:
         print("  ai --tag tax what was my 2025 dividend total   # answer directly from tagged files")
         print("  ai --tag how old am I?                         # auto-detect tag via Laya and answer from tagged files")
         print("  ailearn                                        # list learning topics & lessons with IDs and progress")
+        print("  ailearn serve                                  # start local loopback study webapp on 127.0.0.1")
         print("  ailearn 1 --viewer tdf                         # study lesson 1 in tdf/glow and take quiz to unlock next")
+        print("  ailearn install <folder-or-github-url>         # validate & install a learning pack into <vault>/learn/")
+        print("  ailearn validate <pack> / ailearn review       # validate pack format or retry wrong/due (1/3/7d) items")
         print("  ailearn --from-history 10                      # generate CLI tool cards from recent shell commands")
         print("  ainote \"my keyboard type is dasbob\"            # save thought to notes/Obsidian with tags & links")
         print("  ainote --until 2027-01-15 \"on vacation\"        # save temporary note that auto-deletes after date")

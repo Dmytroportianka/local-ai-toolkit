@@ -1525,7 +1525,11 @@ class TestAinoteCli(unittest.TestCase):
             lessons = ainote_mod.scan_learn_lessons(learn_dir, vault_dir=vault)
             self.assertEqual([ls["rel_path"] for ls in lessons], ["01-ownership.md", "02-borrowing.md", "10-lifetimes.pdf"])
 
-            with mock.patch.dict(os.environ, {"AINOTE_STATE_FILE": state_file}, clear=False):
+            with mock.patch.dict(
+                os.environ,
+                {"AINOTE_STATE_FILE": state_file, "AILEARN_DB": os.path.join(tmp, "ailearn.sqlite")},
+                clear=False,
+            ):
                 # --learn --list shows NEXT and LOCKED
                 out_list = io.StringIO()
                 with mock.patch("sys.stdout", out_list):
@@ -1630,7 +1634,11 @@ class TestAinoteCli(unittest.TestCase):
             with open(os.path.join(vault, "learn", "systems", "02-paging.pdf"), "wb") as f:
                 f.write(b"%PDF-1.7\n")
 
-            with mock.patch.dict(os.environ, {"AINOTE_STATE_FILE": state_file}, clear=False):
+            with mock.patch.dict(
+                os.environ,
+                {"AINOTE_STATE_FILE": state_file, "AILEARN_DB": os.path.join(tmp, "ailearn.sqlite")},
+                clear=False,
+            ):
                 # Bare `ailearn` lists both topics with numbered IDs [1]-[4], per-topic [NEXT]/[LOCKED]
                 out_list = io.StringIO()
                 with mock.patch("sys.argv", ["ailearn", "-d", vault]), mock.patch("sys.stdout", out_list):
@@ -1682,6 +1690,132 @@ class TestAinoteCli(unittest.TestCase):
                 self.assertFalse(is_learn_tool)
                 is_learn_explicit, _, _ = ailearn_mod._should_run_learn_mode(ailearn_mod.parse_args(["--tool", "rust"]))
                 self.assertFalse(is_learn_explicit)
+
+    def test_learn_freetext_and_bun_code_tasks_parsing_and_execution(self) -> None:
+        lesson_md = (
+            "---\n"
+            "title: Algorithms & Eval Design\n"
+            "---\n\n"
+            "# Algorithms & Eval Design\n\n"
+            "Use hash maps for O(n) lookup.\n\n"
+            "```md\n## Quiz\nNot a real quiz inside a code block\n```\n\n"
+            "## Quiz\n\n"
+            "### Free-Text: Eval Harness\n"
+            "Explain how you calibrate an AI-as-a-Judge.\n"
+            "> Type: freetext\n"
+            "> Rubric: Mention human SME labels and measuring agreement.\n"
+            "> Reference: Label 50-100 real examples with SMEs and measure judge agreement.\n\n"
+            "## Challenges\n\n"
+            "### Code: Two Sum\n"
+            "Return indices of two numbers summing to target.\n\n"
+            "```ts starter\n"
+            "export function twoSum(nums: number[], target: number): [number, number] {\n"
+            "  return [0, 0];\n"
+            "}\n"
+            "```\n\n"
+            "```json open-tests\n"
+            '[{"name": "basic", "args": [[2, 7, 11, 15], 9], "expected": [0, 1]}]\n'
+            "```\n\n"
+            "```ts hidden-tests\n"
+            'import { expect, test } from "bun:test";\n'
+            'import { twoSum } from "./solution";\n'
+            'test("duplicates and negatives", () => {\n'
+            "  expect(twoSum([3, 3], 6)).toEqual([0, 1]);\n"
+            "  expect(twoSum([-1, -2, -3, -4, -5], -8)).toEqual([2, 4]);\n"
+            "});\n"
+            "```\n"
+        )
+
+        # Study view keeps prose + fenced example, strips both ## Quiz and ## Challenges (and hidden tests!)
+        stripped = ailearn_mod.local_ai_kb.strip_quiz_section(lesson_md)
+        self.assertIn("Use hash maps for O(n) lookup.", stripped)
+        self.assertIn("Not a real quiz inside a code block", stripped)
+        self.assertNotIn("Eval Harness", stripped)
+        self.assertNotIn("hidden-tests", stripped)
+        self.assertNotIn("-1, -2, -3", stripped)
+
+        tasks = ailearn_mod.local_ai_kb.parse_lesson_quiz(lesson_md)
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(tasks[0]["type"], "freetext")
+        self.assertIn("SME", tasks[0]["rubric"])
+        self.assertEqual(tasks[1]["type"], "code")
+        self.assertEqual(tasks[1]["entry"], "twoSum")
+        self.assertEqual(tasks[1]["open_tests_format"], "json")
+        self.assertEqual(tasks[1]["hidden_tests_format"], "bun")
+
+        # Test interactive session with freetext (LLM graded) + coding task (mocked runner -> fail then pass)
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = os.path.join(tmp, "work")
+            runner_results = [
+                {
+                    "passed": False,
+                    "open": {"ran": True, "passed": True, "pass_count": 1, "fail_count": 0, "output": "", "timed_out": False},
+                    "hidden": {"ran": True, "passed": False, "pass_count": 0, "fail_count": 1, "timed_out": False},
+                    "error": "",
+                },
+                {
+                    "passed": True,
+                    "open": {"ran": True, "passed": True, "pass_count": 1, "fail_count": 0, "output": "", "timed_out": False},
+                    "hidden": {"ran": True, "passed": True, "pass_count": 1, "fail_count": 0, "timed_out": False},
+                    "error": "",
+                },
+            ]
+            out_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"AILEARN_WORK_DIR": work_dir}, clear=False),
+                mock.patch("sys.stdout", out_buf),
+                mock.patch("sys.stderr", new_callable=io.StringIO),
+                mock.patch(
+                    "builtins.input",
+                    side_effect=[
+                        "t",
+                        "Label 100 examples with SMEs and measure judge agreement.",
+                        "END",
+                        "t",
+                        "export function twoSum() { return [0, 1]; }",
+                        "END",
+                        "t",
+                        "export function twoSum(a: number[], t: number) { return [0, 1]; }",
+                        "END",
+                    ],
+                ),
+            ):
+                correct, total, passed = ailearn_mod.local_ai_kb.run_interactive_quiz(
+                    tasks,
+                    "Algorithms & Eval Design",
+                    lesson_key="lesson1",
+                    bun_runner_fn=lambda code, task: runner_results.pop(0),
+                    freetext_grader_fn=lambda q, ans: {"used_llm": True, "passed": True, "score": 92, "feedback": "Solid calibration plan."},
+                )
+            self.assertEqual((correct, total, passed), (2, 2, True))
+            self.assertIn("Passed (92/100)!", out_buf.getvalue())
+            self.assertIn("Hidden tests: 0 passed, 1 failed (details hidden)", out_buf.getvalue())
+            self.assertIn("All tests passed!", out_buf.getvalue())
+
+        # If bun is installed locally, run real open + hidden tests end-to-end
+        if ailearn_mod.shutil.which("bun"):
+            cheating_sol = "export function twoSum(nums: number[], target: number): [number, number] { return [0, 1]; }\n"
+            res_cheat = ailearn_mod.local_ai_kb.run_bun_code_tests(cheating_sol, tasks[1])
+            self.assertFalse(res_cheat["passed"])
+            self.assertTrue(res_cheat["open"]["passed"])
+            self.assertFalse(res_cheat["hidden"]["passed"])
+            self.assertNotIn("output", res_cheat["hidden"])
+
+            good_sol = (
+                "export function twoSum(nums: number[], target: number): [number, number] {\n"
+                "  const seen = new Map<number, number>();\n"
+                "  for (let i = 0; i < nums.length; i++) {\n"
+                "    const need = target - nums[i];\n"
+                "    if (seen.has(need)) return [seen.get(need)!, i];\n"
+                "    seen.set(nums[i], i);\n"
+                "  }\n"
+                "  return [0, 0];\n"
+                "}\n"
+            )
+            res_good = ailearn_mod.local_ai_kb.run_bun_code_tests(good_sol, tasks[1])
+            self.assertTrue(res_good["passed"], res_good)
+            self.assertTrue(res_good["open"]["passed"])
+            self.assertTrue(res_good["hidden"]["passed"])
 
 
 if __name__ == "__main__":

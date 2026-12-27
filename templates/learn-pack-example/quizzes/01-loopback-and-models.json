@@ -1,0 +1,41 @@
+{
+  "pass_threshold": 0.8,
+  "questions": [
+    {
+      "id": "q1-loopback-host",
+      "type": "select_one",
+      "prompt": "Which bind address keeps a local inference server or study webapp isolated to your own machine?",
+      "choices": [
+        "0.0.0.0",
+        "127.0.0.1",
+        "255.255.255.255",
+        "192.168.1.1"
+      ],
+      "answer": 1,
+      "explanation": "127.0.0.1 (or ::1 for IPv6) binds strictly to the loopback interface, whereas 0.0.0.0 listens on all network interfaces.",
+      "tags": ["networking", "privacy"]
+    },
+    {
+      "id": "q2-privacy-rules",
+      "type": "select_many",
+      "prompt": "Which practices belong to a privacy-first local AI architecture? (Select all that apply)",
+      "choices": [
+        "Default to 'none' or 'local' provider",
+        "Upload the entire notes vault on every query",
+        "Require explicit opt-in before calling a remote provider",
+        "Disable HTTP redirects and proxies on local loopback calls"
+      ],
+      "answer": [0, 2, 3],
+      "explanation": "Never send the entire vault; default to local/none, require explicit opt-in for remote calls, and keep loopback HTTP isolated from proxies and redirects.",
+      "tags": ["privacy", "architecture"]
+    },
+    {
+      "id": "q3-kv-cache-quant",
+      "type": "fill_blank",
+      "prompt": "What quantized KV cache format is commonly used to shrink long-context memory usage while keeping high recall?",
+      "answer": ["q8_0", "Q8_0"],
+      "explanation": "KV cache quantization with q8_0 significantly cuts RAM/VRAM usage at 32K+ context sizes with minimal quality loss.",
+      "tags": ["models", "performance"]
+    }
+  ]
+}

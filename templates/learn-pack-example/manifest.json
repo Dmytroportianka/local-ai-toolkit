@@ -1,0 +1,34 @@
+{
+  "id": "local-ai-basics",
+  "title": "Local-First AI Systems & Evaluation Basics",
+  "author": "local-ai-toolkit",
+  "version": "1.0.0",
+  "license": "MIT",
+  "level": "beginner",
+  "description": "A short reference learning pack demonstrating the ailearn manifest, lessons, deterministic and free-text quizzes, project rubric, and sources format.",
+  "prerequisites": [
+    "Basic command-line usage",
+    "Familiarity with HTTP and JSON"
+  ],
+  "estimated_hours": 1.0,
+  "pass_threshold": 0.8,
+  "lessons": [
+    {
+      "id": "01-loopback-and-models",
+      "title": "Loopback Isolation & Model Sizing",
+      "file": "lessons/01-loopback-and-models.md",
+      "quiz": "quizzes/01-loopback-and-models.json",
+      "estimated_minutes": 25
+    },
+    {
+      "id": "02-evals-and-review",
+      "title": "Deterministic Evals & Spaced Review",
+      "file": "lessons/02-evals-and-review.md",
+      "quiz": "quizzes/02-evals-and-review.json",
+      "estimated_minutes": 30
+    }
+  ],
+  "sources": [
+    "https://github.com/ggml-org/llama.cpp"
+  ]
+}

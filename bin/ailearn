@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Study sequential learn/ lessons with quizzes (tdf/glow) OR generate CLI tool cards in ~/.config/ai-knowledge/tools/."""
+"""Local study & mastery tool (CLI + loopback webapp, packs, SQLite progress/review) + CLI tool cards."""
 
+from datetime import date
 import json
 import os
 import re
@@ -14,16 +15,20 @@ from collections import Counter
 
 sys.path.insert(0, os.path.expanduser("~/.local/lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import ailearn_core
+import ailearn_web
 import local_ai_kb
 
 TOOLS_DIR = os.path.join(local_ai_kb.KNOWLEDGE_DIR, "tools")
 DEFAULT_SYNC_DIRS = ["~/.local/bin", "~/.bun/bin"]
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+SUBCOMMANDS = {"serve", "install", "validate", "review"}
 
 
 def is_safe_tool_name(name: str) -> bool:
     return bool(name) and name not in (".", "..") and bool(SAFE_TOOL_NAME_RE.match(name))
+
 
 HISTORY_SKIP = {
     "cd", "ls", "ll", "la", "cat", "echo", "rm", "cp", "mv", "mkdir", "touch",
@@ -40,30 +45,29 @@ HISTORY_SKIP = {
 
 def usage(file=sys.stdout) -> None:
     print(
-        "Usage: ailearn                                        # list all learning topics & lessons with IDs\n"
-        "       ailearn <id|topic|lesson> [learn options]      # study material (tdf/glow) + quiz to unlock next\n"
-        "       ailearn --tool <cli-tool...> [tool options]    # learn CLI binaries into tool cards\n"
-        "       ailearn --sync [dir...]\n"
-        "       ailearn --from-history [N]\n"
-        "       ailearn --list\n"
+        "Usage: ailearn                                          # list topics, lessons, and progress\n"
+        "       ailearn <id|topic|lesson> [study options]        # study in terminal (tdf/glow) + quiz\n"
+        "       ailearn serve [--port 8765] [--no-open]          # start local webapp on 127.0.0.1\n"
+        "       ailearn install <folder-or-github-url> [--force] # validate & install pack into vault\n"
+        "       ailearn validate <pack-folder>                   # check manifest, lessons, quizzes, links\n"
+        "       ailearn review                                   # show weak spots & due repetitions (1/3/7d)\n"
+        "       ailearn --tool <cli-tool...> [tool options]      # learn CLI binaries into tool cards\n"
+        "       ailearn --sync [dir...] | --from-history [N] | --list\n"
         "\n"
-        "Two workflows:\n"
-        "  1. Lesson Learning Mode (default when called with no args or a lesson ID/topic/name):\n"
-        "     Lists topics & lessons in <vault>/learn/ with numbered IDs, opens the current lesson\n"
-        "     in tdf (for PDFs or --viewer tdf) or glow -p (for Markdown), and runs a quiz to unlock\n"
-        "     the next lesson in that topic.\n"
-        "  2. CLI Tool Card Mode (--tool, --sync, --from-history, --list, or unmatched binary names):\n"
-        "     Passively inspects installed CLI binaries/scripts (man, package info, script headers)\n"
-        "     and saves compact Markdown cards in ~/.config/ai-knowledge/tools/<name>.md.\n"
-        "\n"
-        "Learning Options:\n"
-        "      --topics              List all learning topics & lessons with IDs and progress\n"
+        "Study & Pack Options:\n"
+        "      --topics              List all topics/packs & lessons with IDs and DONE/NEXT/LOCKED state\n"
         "  -d, --vault DIR           Notes/Obsidian vault path (default: $AI_OBSIDIAN_DIR or ~/obsidian/thoughts)\n"
         "      --learn-dir DIR       Override lessons directory (default: <vault>/learn)\n"
         "      --viewer NAME         Viewer: auto (glow for .md, tdf for .pdf), tdf, glow, less, or cat\n"
-        "      --quiz-only           Skip opening the viewer and go straight to the quiz\n"
+        "      --quiz-only           Skip opening the viewer and go straight to the quiz/challenges\n"
+        "      --no-llm              Deterministic grading & rubric self-check only (no AI provider calls)\n"
         "      --write               Save auto-generated ## Quiz section back into lesson Markdown\n"
-        "      --reset [TARGET]      Reset learning progress (all, or a specific lesson ID/topic/name)\n"
+        "      --reset [TARGET]      Reset SQLite learning progress (all, or a specific ID/topic/lesson)\n"
+        "\n"
+        "Local Webapp Options (ailearn serve):\n"
+        "      --port PORT           Local HTTP port (default: 8765)\n"
+        "      --host HOST           Loopback bind address only (default: 127.0.0.1)\n"
+        "      --no-open             Do not automatically open the browser\n"
         "\n"
         "CLI Tool Card Options:\n"
         "      --tool                Force CLI tool card mode for positional targets\n"
@@ -73,8 +77,8 @@ def usage(file=sys.stdout) -> None:
         "                            combined with --sync or --from-history; 3s timeout in an empty\n"
         "                            temp dir; no -h fallback; not a sandbox)\n"
         "      --list                List all saved CLI tool cards\n"
-        "      --dry-run             Preview actions / generated Markdown without writing files\n"
-        "      --force               Overwrite existing tool cards\n"
+        "      --dry-run             Preview actions / pack validation / generated Markdown without writing\n"
+        "      --force               Overwrite existing tool cards or pack files (preserves SQLite progress)\n"
         "  -m, --model MODEL         Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
         "  -h, --help                Show this help message",
         file=file,
@@ -88,8 +92,12 @@ def parse_args(argv: list[str]) -> dict:
         "topics_mode": False,
         "viewer": "auto",
         "quiz_only": False,
+        "no_llm": False,
         "write": False,
         "reset": False,
+        "host": "127.0.0.1",
+        "port": 8765,
+        "no_open": False,
         "force_tool": False,
         "sync": False,
         "from_history": None,
@@ -136,7 +144,10 @@ def parse_args(argv: list[str]) -> dict:
             i += 1
         elif arg == "--viewer":
             if i + 1 >= len(argv):
-                print(f"Error: --viewer requires a value ({', '.join(local_ai_kb.SUPPORTED_LEARN_VIEWERS)})", file=sys.stderr)
+                print(
+                    f"Error: --viewer requires a value ({', '.join(local_ai_kb.SUPPORTED_LEARN_VIEWERS)})",
+                    file=sys.stderr,
+                )
                 sys.exit(2)
             vw = argv[i + 1].strip().lower()
             if vw not in local_ai_kb.SUPPORTED_LEARN_VIEWERS:
@@ -157,8 +168,36 @@ def parse_args(argv: list[str]) -> dict:
                 sys.exit(2)
             opts["viewer"] = vw
             i += 1
+        elif arg == "--port":
+            if i + 1 >= len(argv) or not argv[i + 1].isdigit():
+                print("Error: --port requires an integer port number", file=sys.stderr)
+                sys.exit(2)
+            opts["port"] = int(argv[i + 1])
+            i += 2
+        elif arg.startswith("--port="):
+            val = arg.split("=", 1)[1]
+            if not val.isdigit():
+                print("Error: --port requires an integer port number", file=sys.stderr)
+                sys.exit(2)
+            opts["port"] = int(val)
+            i += 1
+        elif arg == "--host":
+            if i + 1 >= len(argv):
+                print("Error: --host requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["host"] = argv[i + 1].strip()
+            i += 2
+        elif arg.startswith("--host="):
+            opts["host"] = arg.split("=", 1)[1].strip()
+            i += 1
+        elif arg == "--no-open":
+            opts["no_open"] = True
+            i += 1
         elif arg == "--quiz-only":
             opts["quiz_only"] = True
+            i += 1
+        elif arg == "--no-llm":
+            opts["no_llm"] = True
             i += 1
         elif arg == "--write":
             opts["write"] = True
@@ -215,6 +254,620 @@ def parse_args(argv: list[str]) -> dict:
         sys.exit(2)
 
     return opts
+
+
+# ---------------------------------------------------------------------------
+# Learning Pack subcommands: serve, validate, install, review
+# ---------------------------------------------------------------------------
+
+
+def _print_validation_report(result: dict, label: str = "") -> None:
+    s = result.get("summary") or {}
+    if label:
+        print(f"Pack: {label}")
+    if s.get("id") or s.get("title"):
+        meta_parts = [p for p in [s.get("level"), f"{s['estimated_hours']}h" if s.get("estimated_hours") else "", s.get("license")] if p]
+        meta_str = f" ({' · '.join(meta_parts)})" if meta_parts else ""
+        print(f"  Title:     {s.get('title') or s.get('id')} [{s.get('id')}] v{s.get('version') or '?'}{meta_str}")
+        if s.get("author"):
+            print(f"  Author:    {s['author']}")
+        print(
+            f"  Content:   {s.get('lesson_count', 0)} lesson(s), "
+            f"{s.get('quiz_count', 0)} quiz(zes), {s.get('question_count', 0)} question(s), "
+            f"pass >= {round(float(s.get('pass_threshold', 0.8)) * 100)}%"
+        )
+    if result.get("warnings"):
+        print("  Warnings:")
+        for w in result["warnings"]:
+            print(f"    - {w}")
+    if result.get("errors"):
+        print("  Errors:")
+        for e in result["errors"]:
+            print(f"    - {e}")
+    print(f"  Status:    {'VALID' if result.get('valid') else 'INVALID'}")
+
+
+def run_validate_cmd(opts: dict, args: list[str]) -> None:
+    if not args:
+        print("Usage: ailearn validate <pack-folder>", file=sys.stderr)
+        sys.exit(2)
+    pack_dir = args[0]
+    res = ailearn_core.validate_pack(pack_dir)
+    _print_validation_report(res, label=pack_dir)
+    if not res["valid"]:
+        sys.exit(1)
+
+
+def run_install_cmd(opts: dict, args: list[str]) -> None:
+    if not args:
+        print("Usage: ailearn install <folder-or-github-url> [--force] [--dry-run]", file=sys.stderr)
+        sys.exit(2)
+    source = args[0]
+    if opts["dry_run"]:
+        res = ailearn_core.preview_pack_source(source)
+        _print_validation_report(res, label=source)
+        if not res["valid"]:
+            sys.exit(1)
+        return
+
+    res = ailearn_core.install_pack(
+        source,
+        vault_dir=opts["vault"],
+        learn_dir_override=opts["learn_dir"],
+        overwrite_files=opts["force"],
+    )
+    if not res["installed"]:
+        _print_validation_report({"valid": False, **res}, label=source)
+        sys.exit(1)
+    _print_validation_report({"valid": True, **res}, label=source)
+    print(f"  Installed: {res['dest']} (existing SQLite progress & notes preserved)")
+
+
+def run_serve_cmd(opts: dict) -> None:
+    try:
+        ailearn_web.serve_webapp(
+            vault_dir=opts["vault"],
+            learn_dir_override=opts["learn_dir"],
+            host=opts["host"],
+            port=opts["port"],
+            open_browser=not opts["no_open"],
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+def _prompt_cli_answer(q: dict, lesson_key: str, q_idx: int) -> tuple[str | list[int] | None, bool]:
+    """Prompt learner in terminal for a single question. Returns (answer, cancelled)."""
+    qt = q["type"]
+    choices = q.get("choices") or []
+
+    if qt in ("select_one", "select_many"):
+        for oi, opt in enumerate(choices):
+            print(f"   {chr(ord('a') + oi)}) {opt}")
+        hint = "letter(s) e.g. a,c" if qt == "select_many" else "letter or number"
+        try:
+            ans = input(f"   Your answer ({hint}, or [q]uit): ").strip()
+        except EOFError:
+            return None, True
+        if ans.lower() in ("q", "quit"):
+            return None, True
+        return ans, False
+
+    if qt in ("fill_blank", "short_text"):
+        try:
+            ans = input("   Your answer (or [q]uit): ").strip()
+        except EOFError:
+            return None, True
+        if ans.lower() in ("q", "quit"):
+            return None, True
+        return ans, False
+
+    if qt in ("code", "code_fix"):
+        if q.get("description"):
+            print(f"   {q['description']}")
+        if q.get("open_tests"):
+            print("   Open tests preview:")
+            for ln in q["open_tests"].splitlines()[:12]:
+                print(f"     {ln}")
+        work_dir = os.path.expanduser(os.environ.get("AILEARN_WORK_DIR") or "~/.cache/ailearn/work")
+        os.makedirs(work_dir, exist_ok=True)
+        ext = "js" if q.get("lang") == "js" else "ts"
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", f"{lesson_key}_q{q_idx}")
+        sol_path = os.path.join(work_dir, f"{safe_key}.{ext}")
+        if not os.path.exists(sol_path):
+            with open(sol_path, "w", encoding="utf-8") as f:
+                f.write((q.get("starter") or "") + ("\n" if q.get("starter") else ""))
+        try:
+            choice = input("   [e]dit in $EDITOR, [t]ype/paste, [s]kip, [q]uit [e/t/s/q]: ").strip().lower()
+        except EOFError:
+            return None, True
+        if choice in ("q", "quit"):
+            return None, True
+        if choice in ("s", "skip"):
+            return "", False
+        if choice in ("t", "type"):
+            print("   Paste code. End with 'END' on its own line:")
+            lines: list[str] = []
+            while True:
+                try:
+                    ln = input()
+                except EOFError:
+                    break
+                if ln.strip() == "END":
+                    break
+                lines.append(ln)
+            code = "\n".join(lines)
+            with open(sol_path, "w", encoding="utf-8") as f:
+                f.write(code)
+            return code, False
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nano"
+        subprocess.run([editor, sol_path], check=False)
+        with open(sol_path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(), False
+
+    # explain / code_reading
+    if q.get("description"):
+        print(f"   {q['description']}")
+    try:
+        choice = input("   Answer via [t]ype, [e]ditor, [s]kip, [q]uit [t/e/s/q]: ").strip().lower()
+    except EOFError:
+        return None, True
+    if choice in ("q", "quit"):
+        return None, True
+    if choice in ("s", "skip"):
+        return "", False
+    if choice in ("e", "editor"):
+        with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False, encoding="utf-8") as tf:
+            tmp_path = tf.name
+        try:
+            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nano"
+            subprocess.run([editor, tmp_path], check=False)
+            with open(tmp_path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip(), False
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    print("   Type answer. End with 'END' on its own line:")
+    lines = []
+    while True:
+        try:
+            ln = input()
+        except EOFError:
+            break
+        if ln.strip() == "END":
+            break
+        lines.append(ln)
+    return "\n".join(lines).strip(), False
+
+
+def _grade_cli_question(
+    q: dict,
+    user_ans,
+    lesson_excerpt: str,
+    use_llm: bool,
+    q_idx: int,
+    lesson_key: str,
+) -> tuple[bool, str]:
+    """Grade one question in CLI mode. Returns (correct, answer_str)."""
+    ans_str = json.dumps(user_ans) if isinstance(user_ans, (list, dict)) else str(user_ans or "")
+    graded = ailearn_core.grade_question_deterministic(q, user_ans)
+
+    if q["type"] in ("code", "code_fix"):
+        cres = graded.get("code_result") or {}
+        if cres.get("error"):
+            print(f"   Error: {cres['error']}")
+        else:
+            op = cres.get("open") or {}
+            hd = cres.get("hidden") or {}
+            if op.get("ran"):
+                print(f"   Open tests:   {op.get('pass_count', 0)} passed, {op.get('fail_count', 0)} failed")
+                if not op.get("passed") and op.get("output"):
+                    for ln in op["output"].splitlines()[:12]:
+                        print(f"     {ln}")
+            if hd.get("ran"):
+                print(f"   Hidden tests: {hd.get('pass_count', 0)} passed, {hd.get('fail_count', 0)} failed (details hidden)")
+        print("   All tests passed!" if graded["correct"] else "   Tests failed.")
+        return bool(graded["correct"]), ans_str
+
+    if graded["deterministic"] and not graded.get("needs_review"):
+        print(f"   {'Correct!' if graded['correct'] else 'Incorrect.'} {graded['feedback']}")
+        if graded.get("explanation"):
+            print(f"   Note: {graded['explanation']}")
+        return bool(graded["correct"]), ans_str
+
+    # Free-text / explain / unmatched short_text
+    if not ans_str.strip():
+        print("   Skipped (marked incorrect).")
+        return False, ""
+
+    if use_llm:
+        cfg = ailearn_core.load_ailearn_config()
+        if cfg["provider"] != "none":
+            confirm_remote = False
+            if ailearn_core.is_remote_provider(cfg) and not cfg.get("allow_remote"):
+                try:
+                    yn = input(
+                        f"   Send this question + answer to remote provider '{cfg['provider']}'? [y/N]: "
+                    ).strip().lower()
+                except EOFError:
+                    yn = "n"
+                confirm_remote = yn in ("y", "yes")
+            if not ailearn_core.is_remote_provider(cfg) or cfg.get("allow_remote") or confirm_remote:
+                print(f"   [Provider: {cfg['provider']}{(' / ' + cfg['model']) if cfg['model'] else ''}] grading...", file=sys.stderr)
+                try:
+                    ai_res = ailearn_core.grade_text_with_provider(
+                        q, ans_str, lesson_excerpt=lesson_excerpt, cfg=cfg, confirm_remote=confirm_remote
+                    )
+                    if ai_res["ok"] and ai_res["passed"] is not None:
+                        tag = "Passed" if ai_res["passed"] else "Needs work"
+                        cached_lbl = " (cached)" if ai_res.get("cached") else ""
+                        print(f"   {tag} ({ai_res['score']}/100){cached_lbl}: {ai_res['feedback']}")
+                        if graded.get("explanation"):
+                            print(f"   Note: {graded['explanation']}")
+                        return bool(ai_res["passed"]), ans_str
+                    elif ai_res.get("feedback"):
+                        print(f"   AI feedback: {ai_res['feedback']}")
+                except ailearn_core.ProviderPrivacyError as e:
+                    print(f"   Privacy guard: {e}", file=sys.stderr)
+
+    if q.get("rubric"):
+        print(f"   Rubric:    {q['rubric']}")
+    if graded.get("expected"):
+        print(f"   Reference: {graded['expected']}")
+    if graded.get("explanation"):
+        print(f"   Note:      {graded['explanation']}")
+    try:
+        self_ok = input("   Did your answer cover the key points? [y/N]: ").strip().lower()
+    except EOFError:
+        self_ok = "n"
+    return self_ok in ("y", "yes"), ans_str
+
+
+def run_review_cmd(opts: dict) -> None:
+    learn_dir, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
+    rev = ailearn_core.get_review_summary(opts["vault"], opts["learn_dir"])
+
+    print(f"=== ailearn Review ({rev['today']}) ===")
+    print(
+        f"Due repetitions: {len(rev['due_repetitions'])} | "
+        f"Wrong answers: {len(rev['wrong_answers'])} | "
+        f"Weak topics: {len(rev['weak_topics'])}"
+    )
+
+    if rev["weak_topics"]:
+        print("\nWeak topics:")
+        for wt in rev["weak_topics"][:8]:
+            print(f"  - {wt['topic_id']}: {wt['wrong_total']} miss(es) across {wt['missed_questions']} question(s)")
+
+    if rev["weak_tags"]:
+        print("\nWeak tags:")
+        print("  " + ", ".join(f"#{t['tag']} ({t['wrong_count']})" for t in rev["weak_tags"][:10]))
+
+    queue = rev["due_repetitions"] or rev["wrong_answers"]
+    if not queue:
+        print("\nNo wrong answers or due repetitions right now. Keep studying!")
+        return
+
+    print("\nDue / Missed Questions:")
+    for idx, item in enumerate(queue[:15], start=1):
+        due_lbl = f"due {item['next_due']}" if item["next_due"] else "retry"
+        tags_lbl = (" [" + ", ".join(item["tags"]) + "]") if item["tags"] else ""
+        print(f"  [{idx}] ({item['topic_id']}/{item['lesson_id']}) {item['prompt']} — {due_lbl}, missed {item['wrong_count']}x{tags_lbl}")
+
+    if opts["dry_run"] or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+
+    try:
+        go = input("\nRetry these questions now? [Y/n]: ").strip().lower()
+    except EOFError:
+        return
+    if go in ("n", "no"):
+        return
+
+    lesson_lookup = {(ls["topic_id"], ls["lesson_id"]): ls for ls in all_lessons}
+    for idx, item in enumerate(queue, start=1):
+        ls = lesson_lookup.get((item["topic_id"], item["lesson_id"]))
+        q = next((x for x in (ls["questions"] if ls else []) if x["id"] == item["question_id"]), None)
+        if not ls or not q:
+            continue
+        print(f"\n[{idx}/{len(queue)}] ({item['topic_id']} / {ls['title']})")
+        print(f"   {q['prompt']}")
+        ans, cancelled = _prompt_cli_answer(q, f"review_{ls['lesson_id']}", idx)
+        if cancelled:
+            print("Review stopped.")
+            break
+        excerpt = local_ai_kb.strip_quiz_section(ls["raw"])[:1500] if ls["ext"] == ".md" else ""
+        ok, ans_str = _grade_cli_question(q, ans, excerpt, use_llm=not opts["no_llm"], q_idx=idx, lesson_key=ls["lesson_id"])
+        sched = ailearn_core.record_single_review_outcome(
+            learn_dir,
+            item["topic_id"],
+            item["lesson_id"],
+            item["question_id"],
+            q["prompt"],
+            q.get("tags") or [],
+            ok,
+            ans_str,
+            today=date.today(),
+        )
+        if sched["next_due"]:
+            print(f"   Next repetition scheduled: {sched['next_due']} (streak: {sched['streak']})")
+        else:
+            print("   Mastered! Removed from review queue.")
+
+
+# ---------------------------------------------------------------------------
+# Unified CLI Learning Mode (structured packs + legacy flat folders + SQLite)
+# ---------------------------------------------------------------------------
+
+
+def _print_topics_list(learn_dir: str, topics: list[dict]) -> None:
+    if not topics:
+        print(f"No learning materials found in {learn_dir}.")
+        print("Install a pack with 'ailearn install <folder-or-github-url>' or add lessons under learn/<topic>/.")
+        return
+
+    print(f"Learning materials in {learn_dir}:\n")
+    for topic in topics:
+        meta_bits = []
+        if topic["is_pack"]:
+            meta_bits.append("pack")
+        if topic.get("level"):
+            meta_bits.append(topic["level"])
+        if topic.get("estimated_hours"):
+            meta_bits.append(f"{topic['estimated_hours']}h")
+        meta_str = f" [{' · '.join(meta_bits)}]" if meta_bits else ""
+        print(f"Topic: {topic['id']} ({topic['done_count']}/{topic['total_count']} done){meta_str}")
+        for ls in topic["lessons"]:
+            state_tag = f"[{ls['state']}]"
+            score_str = f" ({ls['score_label']})" if ls.get("score_label") else ""
+            q_str = f" [{len(ls['questions'])}q]" if ls["questions"] else " [no quiz]"
+            print(f"  [{ls['id']}] {state_tag:<8} {ls['rel_path']} — {ls['title']}{score_str}{q_str}")
+        print()
+    print("Run 'ailearn <id|topic>' in CLI, 'ailearn serve' for local webapp, or 'ailearn review' for weak spots.")
+
+
+def _resolve_unified_target(
+    target: str,
+    topics: list[dict],
+    all_lessons: list[dict],
+) -> tuple[str, dict | None]:
+    """Return ('lesson', ls) | ('topic', topic) | ('none', None)."""
+    q = (target or "").strip()
+    if not q:
+        return "none", None
+    if q.isdigit():
+        idx = int(q)
+        for ls in all_lessons:
+            if ls["id"] == idx:
+                return "lesson", ls
+        return "none", None
+
+    ql = q.lower()
+    # Exact topic/pack match
+    for t in topics:
+        if t["id"].lower() == ql or t["title"].lower() == ql:
+            return "topic", t
+
+    # Exact lesson match
+    for ls in all_lessons:
+        if (
+            ls["rel_path"].lower() == ql
+            or ls["lesson_id"].lower() == ql
+            or ls["stem"].lower() == ql
+            or ls["title"].lower() == ql
+        ):
+            return "lesson", ls
+
+    # Substring match on topic first, then lesson
+    for t in topics:
+        if ql in t["id"].lower() or ql in t["title"].lower():
+            return "topic", t
+    for ls in all_lessons:
+        if ql in ls["rel_path"].lower() or ql in ls["title"].lower():
+            return "lesson", ls
+
+    return "none", None
+
+
+def _run_cli_learn_session(opts: dict, list_only: bool, target: str | None) -> None:
+    learn_dir, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
+
+    if opts["reset"]:
+        if target:
+            kind, obj = _resolve_unified_target(target, topics, all_lessons)
+            if kind == "topic" and obj:
+                ailearn_core.reset_sqlite_progress(learn_dir, topic_id=obj["id"])
+                # Also clear legacy JSON state so migration won't resurrect it
+                st = local_ai_kb.load_ainote_state()
+                lprog = local_ai_kb.get_learn_progress(st, learn_dir)
+                for ls in obj["lessons"]:
+                    lprog.pop(ls["rel_path"], None)
+                local_ai_kb.save_ainote_state(st)
+                print(f"Reset learning progress for topic '{obj['id']}'.")
+                return
+            elif kind == "lesson" and obj:
+                ailearn_core.reset_sqlite_progress(learn_dir, topic_id=obj["topic_id"], lesson_id=obj["lesson_id"])
+                st = local_ai_kb.load_ainote_state()
+                local_ai_kb.get_learn_progress(st, learn_dir).pop(obj["rel_path"], None)
+                local_ai_kb.save_ainote_state(st)
+                print(f"Reset learning progress for [{obj['id']}] {obj['rel_path']}.")
+                return
+            else:
+                print(f"Error: lesson or topic '{target}' not found in {learn_dir}", file=sys.stderr)
+                sys.exit(1)
+        ailearn_core.reset_sqlite_progress(learn_dir)
+        st = local_ai_kb.load_ainote_state()
+        st.get("learn_progress", {}).pop(os.path.realpath(learn_dir), None)
+        local_ai_kb.save_ainote_state(st)
+        print(f"Reset all learning progress for {learn_dir}.")
+        return
+
+    if list_only or not topics:
+        _print_topics_list(learn_dir, topics)
+        return
+
+    # Pick target lesson
+    chosen_topic: dict | None = None
+    chosen_lesson: dict | None = None
+
+    if target:
+        kind, obj = _resolve_unified_target(target, topics, all_lessons)
+        if kind == "topic" and obj:
+            chosen_topic = obj
+            chosen_lesson = next((ls for ls in obj["lessons"] if ls["state"] == "NEXT"), obj["lessons"][0])
+        elif kind == "lesson" and obj:
+            chosen_lesson = obj
+            chosen_topic = next((t for t in topics if t["id"] == obj["topic_id"]), None)
+        else:
+            print(f"Error: lesson or topic '{target}' not found in {learn_dir}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        chosen_lesson = next((ls for ls in all_lessons if ls["state"] == "NEXT"), all_lessons[0])
+        chosen_topic = next((t for t in topics if t["id"] == chosen_lesson["topic_id"]), None)
+
+    assert chosen_topic is not None and chosen_lesson is not None
+
+    while True:
+        # Refresh state from SQLite
+        _, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
+        chosen_topic = next(t for t in topics if t["id"] == chosen_topic["id"])
+        chosen_lesson = next(ls for ls in chosen_topic["lessons"] if ls["lesson_id"] == chosen_lesson["lesson_id"])
+
+        if chosen_lesson["state"] == "LOCKED":
+            prereq = next((ls for ls in chosen_topic["lessons"] if ls["state"] == "NEXT"), chosen_topic["lessons"][0])
+            print(
+                f"Locked: [{chosen_lesson['id']}] {chosen_lesson['rel_path']} requires passing "
+                f"[{prereq['id']}] {prereq['rel_path']} first.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        print(f"\n=== [{chosen_lesson['id']}] {chosen_lesson['title']} ({chosen_lesson['rel_path']}) ===")
+
+        if opts["dry_run"]:
+            print(f"[dry-run] Would open {chosen_lesson['abs_path']} (viewer={opts['viewer']}) and run {len(chosen_lesson['questions'])} question(s).")
+            return
+
+        if not opts["quiz_only"]:
+            local_ai_kb.open_lesson_in_viewer(chosen_lesson, viewer=opts["viewer"])
+            try:
+                ready = input("\nReady to take the quiz for this lesson? [Y/n]: ").strip().lower()
+            except EOFError:
+                return
+            if ready in ("n", "no"):
+                return
+
+        questions = list(chosen_lesson["questions"])
+        if not questions and chosen_lesson["ext"] == ".md":
+            # Fallback: auto-generate quiz with local LLM if not --no-llm
+            if opts["no_llm"]:
+                print("Error: this lesson has no quiz and --no-llm was set.", file=sys.stderr)
+                sys.exit(1)
+            print("No quiz found in lesson; generating one with local LLM...", file=sys.stderr)
+            gen_qs = local_ai_kb.generate_quiz_with_llm(chosen_lesson, model_override=opts["model"])
+            if not gen_qs:
+                print("Error: could not generate quiz for this lesson.", file=sys.stderr)
+                sys.exit(1)
+            if opts["write"]:
+                with open(chosen_lesson["abs_path"], "a", encoding="utf-8") as f:
+                    f.write("\n" + local_ai_kb.render_quiz_markdown(gen_qs))
+                print(f"Saved generated ## Quiz to {chosen_lesson['rel_path']}.", file=sys.stderr)
+            questions = [
+                ailearn_core._normalize_quiz_question(q, fallback_id=f"{chosen_lesson['lesson_id']}-q{qi}")
+                for qi, q in enumerate(gen_qs, start=1)
+            ]
+
+        if not questions:
+            print(f"Error: no quiz available for {chosen_lesson['rel_path']}.", file=sys.stderr)
+            sys.exit(1)
+
+        excerpt = local_ai_kb.strip_quiz_section(chosen_lesson["raw"])[:1500] if chosen_lesson["ext"] == ".md" else ""
+        outcomes: list[dict] = []
+        correct_count = 0
+        cancelled = False
+
+        print(f"\n--- Quiz: {chosen_lesson['title']} ({len(questions)} question(s), pass >= {round(chosen_lesson['pass_threshold'] * 100)}%) ---")
+        for qi, q in enumerate(questions, start=1):
+            print(f"\nQ{qi}. {q['prompt']}")
+            ans, is_cancel = _prompt_cli_answer(q, chosen_lesson["lesson_id"], qi)
+            if is_cancel:
+                cancelled = True
+                break
+            ok, ans_str = _grade_cli_question(
+                q, ans, excerpt, use_llm=not opts["no_llm"], q_idx=qi, lesson_key=chosen_lesson["lesson_id"]
+            )
+            if ok:
+                correct_count += 1
+            outcomes.append(
+                {
+                    "question_id": q["id"],
+                    "prompt": q["prompt"],
+                    "tags": q.get("tags") or [],
+                    "correct": ok,
+                    "user_answer": ans_str,
+                }
+            )
+
+        if cancelled:
+            print("Quiz cancelled.")
+            return
+
+        total = len(questions)
+        pct = round((correct_count / total) * 100) if total else 0
+        passed = total > 0 and (correct_count / total) >= chosen_lesson["pass_threshold"]
+
+        ailearn_core.record_quiz_attempt(
+            learn_dir,
+            chosen_topic["id"],
+            chosen_lesson["lesson_id"],
+            correct_count,
+            total,
+            passed,
+            outcomes,
+            today=date.today(),
+        )
+
+        if passed:
+            print(f"\nPASSED: {correct_count}/{total} ({pct}%) — '{chosen_lesson['rel_path']}' complete!")
+            # Find next lesson in topic
+            cur_idx = next(i for i, ls in enumerate(chosen_topic["lessons"]) if ls["lesson_id"] == chosen_lesson["lesson_id"])
+            if cur_idx + 1 < len(chosen_topic["lessons"]):
+                nxt = chosen_topic["lessons"][cur_idx + 1]
+                print(f"Unlocked next lesson: [{nxt['id']}] {nxt['rel_path']}")
+                try:
+                    cont = input("Continue to next lesson now? [y/N]: ").strip().lower()
+                except EOFError:
+                    return
+                if cont in ("y", "yes"):
+                    chosen_lesson = nxt
+                    continue
+            else:
+                print(f"All lessons in '{chosen_topic['id']}' completed!")
+            return
+        else:
+            print(
+                f"\nNOT PASSED: {correct_count}/{total} ({pct}%) — need >= {round(chosen_lesson['pass_threshold'] * 100)}%. "
+                "Missed questions were added to 'ailearn review'."
+            )
+            try:
+                retry = input("[r]etry quiz, [v]iew lesson again, or [q]uit [r/v/q]: ").strip().lower()
+            except EOFError:
+                return
+            if retry in ("r", "retry"):
+                opts = dict(opts, quiz_only=True)
+                continue
+            elif retry in ("v", "view"):
+                opts = dict(opts, quiz_only=False)
+                continue
+            return
+
+
+# ---------------------------------------------------------------------------
+# CLI Tool Card Mode (existing passive inspection workflow preserved intact)
+# ---------------------------------------------------------------------------
 
 
 def safe_run(cmd: list[str], timeout: int = 3, cwd: str | None = None) -> str:
@@ -495,10 +1148,9 @@ def _should_run_learn_mode(opts: dict) -> tuple[bool, bool, str | None]:
 
     if opts["targets"]:
         cand = " ".join(opts["targets"]).strip()
-        learn_dir = local_ai_kb.resolve_learn_dir(opts["vault"], opts["learn_dir"])
-        lessons = local_ai_kb.scan_learn_lessons(learn_dir, vault_dir=opts["vault"])
-        if lessons:
-            kind, _ = local_ai_kb.resolve_learn_target(cand, lessons)
+        _, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
+        if all_lessons:
+            kind, _ = _resolve_unified_target(cand, topics, all_lessons)
             if kind != "none":
                 return True, False, cand
         if cand.isdigit():
@@ -511,20 +1163,33 @@ def main() -> None:
     try:
         opts = parse_args(sys.argv[1:])
 
+        # Dispatch subcommands (serve, validate, install, review) unless explicit CLI tool card flags were set
+        explicit_tool_flags = (
+            opts["force_tool"]
+            or opts["sync"]
+            or opts["from_history"] is not None
+            or opts["exec_help"]
+            or opts["list_mode"]
+        )
+        if not explicit_tool_flags and opts["targets"] and opts["targets"][0].lower() in SUBCOMMANDS:
+            sub = opts["targets"][0].lower()
+            rest = opts["targets"][1:]
+            if sub == "serve":
+                run_serve_cmd(opts)
+                return
+            if sub == "validate":
+                run_validate_cmd(opts, rest)
+                return
+            if sub == "install":
+                run_install_cmd(opts, rest)
+                return
+            if sub == "review":
+                run_review_cmd(opts)
+                return
+
         is_learn, learn_list, learn_target = _should_run_learn_mode(opts)
         if is_learn:
-            local_ai_kb.run_learn_session(
-                vault_dir=opts["vault"],
-                learn_dir_override=opts["learn_dir"],
-                target=learn_target,
-                list_only=learn_list,
-                reset=opts["reset"],
-                viewer=opts["viewer"],
-                quiz_only=opts["quiz_only"],
-                write_quiz=opts["write"],
-                dry_run=opts["dry_run"],
-                model_override=opts["model"],
-            )
+            _run_cli_learn_session(opts, list_only=learn_list, target=learn_target)
             return
 
         os.makedirs(TOOLS_DIR, exist_ok=True)
