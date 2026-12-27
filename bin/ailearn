@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Learn CLI binaries/scripts and generate compact Markdown cards in ~/.config/ai-knowledge/tools/."""
+"""Study sequential learn/ lessons with quizzes (tdf/glow) OR generate CLI tool cards in ~/.config/ai-knowledge/tools/."""
 
 import json
 import os
@@ -40,23 +40,40 @@ HISTORY_SKIP = {
 
 def usage(file=sys.stdout) -> None:
     print(
-        "Usage: ailearn [options] <tool...>\n"
+        "Usage: ailearn                                        # list all learning topics & lessons with IDs\n"
+        "       ailearn <id|topic|lesson> [learn options]      # study material (tdf/glow) + quiz to unlock next\n"
+        "       ailearn --tool <cli-tool...> [tool options]    # learn CLI binaries into tool cards\n"
         "       ailearn --sync [dir...]\n"
         "       ailearn --from-history [N]\n"
         "       ailearn --list\n"
         "\n"
-        "Inspect installed CLI tools/scripts passively (reads script headers, package metadata,\n"
-        "and man pages; never executes target binaries by default) and save compact Markdown\n"
-        "cards in ~/.config/ai-knowledge/tools/<name>.md for ai/aicmd/aisearch.\n"
+        "Two workflows:\n"
+        "  1. Lesson Learning Mode (default when called with no args or a lesson ID/topic/name):\n"
+        "     Lists topics & lessons in <vault>/learn/ with numbered IDs, opens the current lesson\n"
+        "     in tdf (for PDFs or --viewer tdf) or glow -p (for Markdown), and runs a quiz to unlock\n"
+        "     the next lesson in that topic.\n"
+        "  2. CLI Tool Card Mode (--tool, --sync, --from-history, --list, or unmatched binary names):\n"
+        "     Passively inspects installed CLI binaries/scripts (man, package info, script headers)\n"
+        "     and saves compact Markdown cards in ~/.config/ai-knowledge/tools/<name>.md.\n"
         "\n"
-        "Options:\n"
+        "Learning Options:\n"
+        "      --topics              List all learning topics & lessons with IDs and progress\n"
+        "  -d, --vault DIR           Notes/Obsidian vault path (default: $AI_OBSIDIAN_DIR or ~/obsidian/thoughts)\n"
+        "      --learn-dir DIR       Override lessons directory (default: <vault>/learn)\n"
+        "      --viewer NAME         Viewer: auto (glow for .md, tdf for .pdf), tdf, glow, less, or cat\n"
+        "      --quiz-only           Skip opening the viewer and go straight to the quiz\n"
+        "      --write               Save auto-generated ## Quiz section back into lesson Markdown\n"
+        "      --reset [TARGET]      Reset learning progress (all, or a specific lesson ID/topic/name)\n"
+        "\n"
+        "CLI Tool Card Options:\n"
+        "      --tool                Force CLI tool card mode for positional targets\n"
         "      --sync [dir...]       Scan ~/.local/bin & ~/.bun/bin (or dirs) for new tools\n"
         "      --from-history [N]    Learn top N recently used commands from shell history (default: 10)\n"
         "      --exec-help           Explicitly run '<tool> --help' ONLY for named tools (cannot be\n"
         "                            combined with --sync or --from-history; 3s timeout in an empty\n"
         "                            temp dir; no -h fallback; not a sandbox)\n"
-        "      --list                List all saved tool cards\n"
-        "      --dry-run             Print generated Markdown without writing files\n"
+        "      --list                List all saved CLI tool cards\n"
+        "      --dry-run             Preview actions / generated Markdown without writing files\n"
         "      --force               Overwrite existing tool cards\n"
         "  -m, --model MODEL         Override local model ID (or set AI_MODEL / LLAMA_MODEL)\n"
         "  -h, --help                Show this help message",
@@ -66,6 +83,14 @@ def usage(file=sys.stdout) -> None:
 
 def parse_args(argv: list[str]) -> dict:
     opts = {
+        "vault": local_ai_kb.get_notes_dir(),
+        "learn_dir": None,
+        "topics_mode": False,
+        "viewer": "auto",
+        "quiz_only": False,
+        "write": False,
+        "reset": False,
+        "force_tool": False,
         "sync": False,
         "from_history": None,
         "exec_help": False,
@@ -88,6 +113,62 @@ def parse_args(argv: list[str]) -> dict:
         if arg in ("-h", "--help"):
             usage(sys.stdout)
             sys.exit(0)
+        elif arg in ("-d", "--vault"):
+            if i + 1 >= len(argv):
+                print("Error: --vault requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["vault"] = os.path.expanduser(argv[i + 1])
+            i += 2
+        elif arg.startswith("--vault="):
+            opts["vault"] = os.path.expanduser(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--learn-dir":
+            if i + 1 >= len(argv):
+                print("Error: --learn-dir requires a directory path", file=sys.stderr)
+                sys.exit(2)
+            opts["learn_dir"] = os.path.expanduser(argv[i + 1])
+            i += 2
+        elif arg.startswith("--learn-dir="):
+            opts["learn_dir"] = os.path.expanduser(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--topics":
+            opts["topics_mode"] = True
+            i += 1
+        elif arg == "--viewer":
+            if i + 1 >= len(argv):
+                print(f"Error: --viewer requires a value ({', '.join(local_ai_kb.SUPPORTED_LEARN_VIEWERS)})", file=sys.stderr)
+                sys.exit(2)
+            vw = argv[i + 1].strip().lower()
+            if vw not in local_ai_kb.SUPPORTED_LEARN_VIEWERS:
+                print(
+                    f"Error: invalid --viewer '{argv[i + 1]}' (expected {', '.join(local_ai_kb.SUPPORTED_LEARN_VIEWERS)})",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            opts["viewer"] = vw
+            i += 2
+        elif arg.startswith("--viewer="):
+            vw = arg.split("=", 1)[1].strip().lower()
+            if vw not in local_ai_kb.SUPPORTED_LEARN_VIEWERS:
+                print(
+                    f"Error: invalid --viewer '{vw}' (expected {', '.join(local_ai_kb.SUPPORTED_LEARN_VIEWERS)})",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            opts["viewer"] = vw
+            i += 1
+        elif arg == "--quiz-only":
+            opts["quiz_only"] = True
+            i += 1
+        elif arg == "--write":
+            opts["write"] = True
+            i += 1
+        elif arg == "--reset":
+            opts["reset"] = True
+            i += 1
+        elif arg == "--tool":
+            opts["force_tool"] = True
+            i += 1
         elif arg == "--sync":
             opts["sync"] = True
             i += 1
@@ -133,9 +214,6 @@ def parse_args(argv: list[str]) -> dict:
         )
         sys.exit(2)
 
-    if not opts["sync"] and opts["from_history"] is None and not opts["list_mode"] and not opts["targets"]:
-        usage(sys.stderr)
-        sys.exit(1)
     return opts
 
 
@@ -383,9 +461,72 @@ def resolve_targets(opts: dict) -> list[tuple[str, str]]:
     return items
 
 
+def _should_run_learn_mode(opts: dict) -> tuple[bool, bool, str | None]:
+    """Return (is_learn_mode, list_only, target) distinguishing lesson learning from CLI tool learning."""
+    explicit_tool_flags = (
+        opts["force_tool"]
+        or opts["sync"]
+        or opts["from_history"] is not None
+        or opts["exec_help"]
+        or opts["list_mode"]
+        or opts["force"]
+    )
+    explicit_learn_flags = (
+        opts["topics_mode"]
+        or opts["reset"]
+        or opts["quiz_only"]
+        or opts["write"]
+        or opts["learn_dir"] is not None
+        or opts["viewer"] != "auto"
+    )
+    if explicit_tool_flags and not explicit_learn_flags:
+        return False, False, None
+
+    if opts["topics_mode"] or (not opts["targets"] and not explicit_tool_flags and not opts["reset"] and not opts["quiz_only"]):
+        return True, True, None
+
+    if opts["reset"]:
+        target = " ".join(opts["targets"]).strip() or None
+        return True, False, target
+
+    if opts["quiz_only"] or explicit_learn_flags:
+        target = " ".join(opts["targets"]).strip() or None
+        return True, False, target
+
+    if opts["targets"]:
+        cand = " ".join(opts["targets"]).strip()
+        learn_dir = local_ai_kb.resolve_learn_dir(opts["vault"], opts["learn_dir"])
+        lessons = local_ai_kb.scan_learn_lessons(learn_dir, vault_dir=opts["vault"])
+        if lessons:
+            kind, _ = local_ai_kb.resolve_learn_target(cand, lessons)
+            if kind != "none":
+                return True, False, cand
+        if cand.isdigit():
+            return True, False, cand
+
+    return False, False, None
+
+
 def main() -> None:
     try:
         opts = parse_args(sys.argv[1:])
+
+        is_learn, learn_list, learn_target = _should_run_learn_mode(opts)
+        if is_learn:
+            local_ai_kb.run_learn_session(
+                vault_dir=opts["vault"],
+                learn_dir_override=opts["learn_dir"],
+                target=learn_target,
+                list_only=learn_list,
+                reset=opts["reset"],
+                viewer=opts["viewer"],
+                quiz_only=opts["quiz_only"],
+                write_quiz=opts["write"],
+                dry_run=opts["dry_run"],
+                model_override=opts["model"],
+            )
+            return
+
         os.makedirs(TOOLS_DIR, exist_ok=True)
 
         if opts["list_mode"]:

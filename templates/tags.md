@@ -37,3 +37,17 @@ Used by `aitag` (Laya decision model), `ainote`, `aisearch`, and `ai --tag`.
 - `reflection` [notes]: quote, proverb, saying, maxim, philosophy, or life reflection
 - `todo` [notes]: todo item, task, reminder, shopping list, or action item
 - `notes` [notes]: general personal note, idea, or memo
+
+## Resources
+Used by `ainote` to tag which personal resources a note or activity **uses** (`uses_resources` / `uses:<resource>`) or **grows** (`grows_resources` / `grows:<resource>`).
+- `time`: time, hours, schedule, calendar availability, or long-term commitment
+- `money`: money, budget, spending, cost, fee, income, savings, or financial wealth
+- `energy`: physical energy, stamina, sleep, rest, or recovery capacity
+- `focus`: mental focus, deep attention, cognitive bandwidth, or willpower
+- `health`: physical health, fitness, nutrition, longevity, or mental well-being
+- `knowledge`: knowledge, understanding, research insights, domain expertise, or wisdom
+- `skills`: practical skills, craft, technical mastery, or hands-on capability
+- `relationships`: relationships, family bonds, friendships, trust, or community support
+- `career`: career trajectory, reputation, portfolio, achievements, or professional growth
+- `network`: professional network, contacts, mentors, collaborations, or social capital
+- `equipment`: hardware, tools, workspace, gear, software assets, or physical infrastructure

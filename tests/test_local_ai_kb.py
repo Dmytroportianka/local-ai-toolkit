@@ -1,5 +1,6 @@
 """Unit tests for lib/local_ai_kb.py."""
 
+from datetime import date, timedelta
 import http.server
 import json
 import os
@@ -253,6 +254,81 @@ class TestTaxonomyAndKnowledge(unittest.TestCase):
         )
         self.assertEqual([p["tag"] for p in picked_cross], ["code", "career"])
 
+        # Aggressive secondary threshold lower than primary threshold works
+        picked_aggr = local_ai_kb.select_multi_tags(
+            {"code": 0.78, "learning": 0.44, "career": 0.42, "todo": 0.30},
+            {"work": 0.80, "learning": 0.40, "notes": 0.30},
+            {"code": "work", "learning": "learning", "career": "work", "todo": "notes"},
+            primary_threshold=0.45,
+            secondary_threshold=0.40,
+            max_delta=0.50,
+            max_tags=6,
+            min_secondary_group_conf=0.25,
+        )
+        self.assertEqual([p["tag"] for p in picked_aggr], ["code", "learning", "career"])
+
+    def test_resource_taxonomy_and_classify_resources_laya(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tax_path = os.path.join(tmp, "tags.md")
+            with open(tax_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "## Groups\n- `work`: coding\n\n"
+                    "## Tags\n- `code` [work]: scripts\n\n"
+                    "## Resources\n"
+                    "- `time`: hours and schedule\n"
+                    "- `money`: budget and cost\n"
+                    "- `skills`: technical craft\n"
+                )
+            groups, tags, _, _ = local_ai_kb.load_tag_taxonomy(tax_path)
+            self.assertEqual(list(groups.keys()), ["work"])
+            self.assertEqual(list(tags.keys()), ["code"])
+
+            resources = local_ai_kb.load_resource_taxonomy(tax_path)
+            self.assertEqual(list(resources.keys()), ["time", "money", "skills"])
+
+            # Missing file falls back to DEFAULT_RESOURCES
+            defaults = local_ai_kb.load_resource_taxonomy(os.path.join(tmp, "missing.md"))
+            self.assertIn("time", defaults)
+            self.assertIn("skills", defaults)
+
+        # Prefixed resource tags survive normalization
+        self.assertEqual(local_ai_kb._normalize_tag("uses:money"), "uses:money")
+        self.assertEqual(local_ai_kb._normalize_tag("grows:skills"), "grows:skills")
+
+        fake_responses = [
+            {"answers": {"u__time": {"noul": 0.88}, "u__money": {"noul": 0.22}, "u__skills": {"noul": 0.15}}},
+            {"answers": {"g__time": {"noul": 0.10}, "g__money": {"noul": 0.55}, "g__skills": {"noul": 0.91}}},
+        ]
+        with mock.patch.object(local_ai_kb, "call_systemone", side_effect=fake_responses):
+            out = local_ai_kb.classify_resources_laya(
+                "http://127.0.0.1:1",
+                "laya",
+                "Building a side project after work.",
+                {"time": "hours", "money": "budget", "skills": "craft"},
+                uses_threshold=0.50,
+                grows_threshold=0.50,
+            )
+        self.assertEqual([r["resource"] for r in out["uses"]], ["time"])
+        self.assertEqual([r["resource"] for r in out["grows"]], ["skills", "money"])
+
+    def test_load_obsidian_notes_surfaces_resources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "work"))
+            with open(os.path.join(tmp, "work", "Kaggle.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "---\n"
+                    "title: Kaggle\n"
+                    'tags: [code, "uses:time", "grows:skills"]\n'
+                    "uses_resources: [time, focus]\n"
+                    "grows_resources: [skills, career]\n"
+                    "---\n\n"
+                    "Kaggle ML competition.\n"
+                )
+            ctx, names = local_ai_kb.load_obsidian_notes("what grows my skills?", vault_dir=tmp)
+            self.assertIn("work/Kaggle.md", names)
+            self.assertIn("uses: time, focus", ctx)
+            self.assertIn("grows: skills, career", ctx)
+
 
 class TestObsidianHelpers(unittest.TestCase):
     def test_parse_frontmatter_and_tags_and_wikilinks(self) -> None:
@@ -339,6 +415,166 @@ class TestObsidianHelpers(unittest.TestCase):
 
             _, phone_names = local_ai_kb.load_obsidian_notes("what is my phone number?", vault_dir=tmp)
             self.assertIn("personal/Vehicles.md", phone_names)
+
+    def test_parse_date_spec_and_extract_until_date(self) -> None:
+        ref = date(2026, 12, 26)  # Saturday
+        self.assertEqual(local_ai_kb.parse_date_spec("2027-01-15", today=ref), date(2027, 1, 15))
+        self.assertEqual(local_ai_kb.parse_date_spec("2027/01/15", today=ref), date(2027, 1, 15))
+        self.assertEqual(local_ai_kb.parse_date_spec("today", today=ref), date(2026, 12, 26))
+        self.assertEqual(local_ai_kb.parse_date_spec("tomorrow", today=ref), date(2026, 12, 27))
+        self.assertEqual(local_ai_kb.parse_date_spec("7d", today=ref), date(2027, 1, 2))
+        self.assertEqual(local_ai_kb.parse_date_spec("+3 days", today=ref), date(2026, 12, 29))
+        self.assertEqual(local_ai_kb.parse_date_spec("2w", today=ref), date(2027, 1, 9))
+        self.assertEqual(local_ai_kb.parse_date_spec("1 month", today=ref), date(2027, 1, 26))
+        self.assertEqual(local_ai_kb.parse_date_spec("a week", today=ref), date(2027, 1, 2))
+        self.assertEqual(local_ai_kb.parse_date_spec("eow", today=ref), date(2026, 12, 27))
+        self.assertEqual(local_ai_kb.parse_date_spec("eom", today=ref), date(2026, 12, 31))
+        self.assertEqual(local_ai_kb.parse_date_spec("eoy", today=ref), date(2026, 12, 31))
+        self.assertEqual(local_ai_kb.parse_date_spec("friday", today=ref), date(2027, 1, 1))
+        self.assertEqual(local_ai_kb.parse_date_spec("saturday", today=ref), date(2027, 1, 2))
+        self.assertEqual(local_ai_kb.parse_date_spec("Jan 15", today=ref), date(2027, 1, 15))
+        self.assertEqual(local_ai_kb.parse_date_spec("15th of January 2027", today=ref), date(2027, 1, 15))
+        self.assertEqual(local_ai_kb.parse_date_spec("Dec 31", today=ref), date(2026, 12, 31))
+        self.assertIsNone(local_ai_kb.parse_date_spec("not-a-date", today=ref))
+
+        self.assertEqual(
+            local_ai_kb.extract_until_date("I'm on vacation until 2027-01-10", today=ref)[0],
+            "2027-01-10",
+        )
+        self.assertEqual(
+            local_ai_kb.extract_until_date("Conference in Berlin untill Jan 15", today=ref)[0],
+            "2027-01-15",
+        )
+        self.assertEqual(
+            local_ai_kb.extract_until_date("Workshop from Jan 5 to Jan 12", today=ref)[0],
+            "2027-01-12",
+        )
+        self.assertEqual(
+            local_ai_kb.extract_until_date("Workshop from Jan 5-12", today=ref)[0],
+            "2027-01-12",
+        )
+        self.assertEqual(
+            local_ai_kb.extract_until_date("Out of office for 5 days", today=ref)[0],
+            "2026-12-31",
+        )
+        self.assertEqual(
+            local_ai_kb.extract_until_date("Away until Friday", today=ref)[0],
+            "2027-01-01",
+        )
+        # Durable / historical statements must NOT trigger auto-delete dates
+        self.assertEqual(local_ai_kb.extract_until_date("I was born on May 12, 1990", today=ref), (None, ""))
+        self.assertEqual(local_ai_kb.extract_until_date("I lived in Paris until 2020-05-01", today=ref), (None, ""))
+        self.assertEqual(local_ai_kb.extract_until_date("I am 33 years old", today=ref), (None, ""))
+
+    def test_delete_note_file_cleans_backlinks_and_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "index.sqlite")
+            vault = os.path.join(tmp, "vault")
+            os.makedirs(os.path.join(vault, "travel"))
+            os.makedirs(os.path.join(vault, "personal"))
+
+            trip_abs = os.path.join(vault, "travel", "Tokyo Trip.md")
+            profile_abs = os.path.join(vault, "personal", "Profile.md")
+            trips_abs = os.path.join(vault, "travel", "Trips.md")
+
+            with open(trip_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Tokyo Trip\ndelete_after: 2026-12-20\n---\n\nIn Tokyo.\n")
+            with open(profile_abs, "w", encoding="utf-8") as f:
+                f.write(
+                    "---\ntitle: Profile\n---\n\nAlex.\n\n## Related\n- [[Tokyo Trip]] — Vacation\n"
+                )
+            with open(trips_abs, "w", encoding="utf-8") as f:
+                f.write(
+                    "---\ntitle: Trips\n---\n\nOverview.\n\n## Related\n"
+                    "- [[Tokyo Trip]] — Vacation\n"
+                    "- [[Passport]] — Docs\n"
+                )
+
+            with mock.patch.object(local_ai_kb, "CACHE_DB", db_path):
+                conn = local_ai_kb.open_index_db(readonly=False)
+                for p in (trip_abs, profile_abs, trips_abs):
+                    st = os.stat(p)
+                    conn.execute(
+                        "INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr) VALUES (?, ?, ?, 0, ?, 0)",
+                        (p, st.st_mtime_ns, st.st_size, "cached"),
+                    )
+                    conn.execute(
+                        "INSERT INTO file_tags (path, mtime_ns, size, taxonomy_hash, group_name, group_conf, tags_json) "
+                        "VALUES (?, ?, ?, 'h', 'personal', 0.9, '[]')",
+                        (p, st.st_mtime_ns, st.st_size),
+                    )
+                conn.commit()
+                conn.close()
+
+                # Outside-vault path is rejected
+                outside = os.path.join(tmp, "outside.md")
+                with open(outside, "w", encoding="utf-8") as f:
+                    f.write("nope")
+                with self.assertRaises(ValueError):
+                    local_ai_kb.delete_note_file(outside, vault)
+
+                # Dry-run leaves disk and DB untouched
+                dry = local_ai_kb.delete_note_file(trip_abs, vault, dry_run=True)
+                self.assertFalse(dry["deleted"])
+                self.assertTrue(os.path.exists(trip_abs))
+                self.assertEqual(sorted(dry["cleaned_backlinks"]), ["personal/Profile.md", "travel/Trips.md"])
+
+                # Actual delete removes file, SQLite rows, and cleans backlinks
+                res = local_ai_kb.delete_note_file(trip_abs, vault, dry_run=False)
+                self.assertTrue(res["deleted"])
+                self.assertFalse(os.path.exists(trip_abs))
+
+                with open(profile_abs, "r", encoding="utf-8") as f:
+                    profile_after = f.read()
+                self.assertNotIn("Tokyo Trip", profile_after)
+                self.assertNotIn("## Related", profile_after)
+
+                with open(trips_abs, "r", encoding="utf-8") as f:
+                    trips_after = f.read()
+                self.assertNotIn("Tokyo Trip", trips_after)
+                self.assertIn("## Related\n- [[Passport]] — Docs", trips_after)
+
+                conn = local_ai_kb.open_index_db(readonly=True)
+                self.assertIsNone(conn.execute("SELECT path FROM files WHERE path = ?", (trip_abs,)).fetchone())
+                self.assertIsNone(conn.execute("SELECT path FROM file_tags WHERE path = ?", (trip_abs,)).fetchone())
+                self.assertIsNotNone(conn.execute("SELECT path FROM files WHERE path = ?", (trips_abs,)).fetchone())
+                conn.close()
+
+    def test_prune_expired_notes_and_lazy_load_obsidian_prune(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            os.makedirs(os.path.join(vault, "travel"))
+            os.makedirs(os.path.join(vault, "personal"))
+            ref = date(2026, 12, 26)
+            yesterday = (ref - timedelta(days=1)).isoformat()
+            today_iso = ref.isoformat()
+            tomorrow = (ref + timedelta(days=1)).isoformat()
+
+            due_abs = os.path.join(vault, "travel", "Berlin Conf.md")
+            active_today_abs = os.path.join(vault, "travel", "Today Event.md")
+            future_abs = os.path.join(vault, "travel", "Next Week Trip.md")
+            review_only_abs = os.path.join(vault, "personal", "Age.md")
+
+            with open(due_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Berlin Conf\ntags: [travel]\ndelete_after: {yesterday}\n---\n\nAt Berlin conf.\n")
+            with open(active_today_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Today Event\ntags: [travel]\ndelete_after: {today_iso}\n---\n\nAt Berlin today.\n")
+            with open(future_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Next Week Trip\ntags: [travel]\ndelete_after: {tomorrow}\n---\n\nTrip to Kyoto.\n")
+            with open(review_only_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Age\ntags: [profile]\nexpires: {yesterday}\n---\n\nI am 33 years old.\n")
+
+            ctx, names = local_ai_kb.load_obsidian_notes("Berlin event trip", vault_dir=vault, today=ref)
+            # Due auto-delete note was lazily pruned & excluded
+            self.assertFalse(os.path.exists(due_abs))
+            self.assertNotIn("travel/Berlin Conf.md", names)
+            # Active-on-end-date note is still kept and returned with delete_after metadata
+            self.assertTrue(os.path.exists(active_today_abs))
+            self.assertIn("travel/Today Event.md", names)
+            self.assertIn(f"delete_after: {today_iso}", ctx)
+            # Future auto-delete note and review-only expired note are untouched
+            self.assertTrue(os.path.exists(future_abs))
+            self.assertTrue(os.path.exists(review_only_abs))
 
 
 class TestSqids(unittest.TestCase):

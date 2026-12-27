@@ -85,6 +85,7 @@ For **`aitag`** and **`ainote`** (fast single-pass classification, multi-tagging
    - Copy `lib/local_ai_kb.py` → `~/.local/lib/local_ai_kb.py`.
    - Copy selected scripts from `bin/` → `~/.local/bin/` and `chmod +x` them.
    - Verify `~/.local/bin` is in `PATH` for the user's shell (`fish`, `zsh`, or `bash`); add it to their shell rc if missing.
+   - *(Optional)* Ask if the user wants terminal-startup event/diary/review/learn reminders and automatic pruning of expired `delete_after` notes; if yes, run `ainote --install-hook <fish|bash|zsh>` (diary reminders ask once a day after `20:00` by default — customize with `ainote --diary-config HH:MM|off` and optionally enable desktop notifications with `ainote --install-diary-timer`).
 4. **Seed `~/.config/ai-knowledge/`** (only copy templates that do not already exist):
    - `templates/README.md` → `~/.config/ai-knowledge/README.md`
    - `templates/tools.md` → `~/.config/ai-knowledge/tools.md`

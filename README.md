@@ -16,8 +16,8 @@ Built for **local-model, loopback-only inference** (`127.0.0.1` / `::1` / `local
 | `aicmd` | Local text LLM | Natural language → runnable shell command with `[r]un/[c]opy/[e]dit/[?]explain/[a]refine/[N]o` |
 | `aitag` | Local decision model (`Laya`) | Single-pass document grouping & multi-tagging into SQLite + `user.xdg.tags` xattrs |
 | `aisearch` | Local text LLM + cache | Agentic search across PDFs/docs/notes + instant `--tag` / `--group` filters |
-| `ailearn` | Local text LLM | Reads `man`, package info, and script headers (passive by default; `--exec-help` opt-in for named tools only) into Markdown tool cards |
-| `ainote` | Local decision model (`Laya`) | Capture thoughts into Obsidian/notes with topic splitting, tags, `[[wikilinks]]`, and expiry detection |
+| `ailearn` | Local text LLM + `tdf`/`glow` | Browse & study ordered `learn/` topics (`ailearn`, `ailearn <id\|topic>`) in `tdf`/PDF viewer or `glow` with quiz-gated unlocking, OR passively generate Markdown CLI tool cards (`--sync`, `--from-history`) |
+| `ainote` | Local decision model (`Laya`) | Capture thoughts & daily diary into Obsidian/notes with topic splitting, aggressive multi-tagging, `uses`/`grows` resources, `[[wikilinks]]`, timed/manual deletion, startup event hooks, after-8pm diary reminders, and deep review (`--until`, `--diary`, `--diary-config`, `--events`, `--review`) |
 | `aihelp` | *(instant, no LLM)* | Cheat sheet, reindex maintenance table, and live `llama.cpp` + folder status |
 | `opencode-local` | Local text LLM | Launch OpenCode strictly against your local `llama.cpp` server (`--standalone`) |
 

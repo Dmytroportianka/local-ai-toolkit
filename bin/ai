@@ -51,6 +51,7 @@ def usage(file=sys.stdout) -> None:
 
 def get_known_and_indexed_tags(scope_dir: str | None = None) -> tuple[set[str], set[str]]:
     tax_groups, tax_tags, _, _ = local_ai_kb.load_tag_taxonomy()
+    tax_resources = local_ai_kb.load_resource_taxonomy()
     indexed_tags: set[str] = set()
     if os.path.isfile(local_ai_kb.CACHE_DB):
         try:
@@ -88,7 +89,11 @@ def get_known_and_indexed_tags(scope_dir: str | None = None) -> tuple[set[str], 
                 conn.close()
         except sqlite3.Error:
             pass
-    known_tags = {k.lower() for k in tax_tags} | {k.lower() for k in tax_groups} | indexed_tags
+    resource_tags = (
+        {f"uses:{r.lower()}" for r in tax_resources}
+        | {f"grows:{r.lower()}" for r in tax_resources}
+    )
+    known_tags = {k.lower() for k in tax_tags} | {k.lower() for k in tax_groups} | resource_tags | indexed_tags
     return known_tags, indexed_tags
 
 
@@ -203,7 +208,7 @@ def parse_args(argv: list[str]) -> dict:
                 cand = argv[i + 1]
                 parts = [p.strip().lower() for p in cand.split(",") if p.strip()]
                 has_more = (i + 2 < len(argv)) or (not sys.stdin.isatty())
-                is_csv_tags = "," in cand and all(re.match(r"^[a-z0-9._-]+$", p) for p in parts)
+                is_csv_tags = "," in cand and all(re.match(r"^[a-z0-9.:_-]+$", p) for p in parts)
                 if parts and has_more and (is_csv_tags or all(p in known_tags for p in parts)):
                     opts["tags"].extend(parts)
                     i += 2
@@ -565,7 +570,7 @@ def stream_chat(
         date_prefix = f"Today's date is {date.today().isoformat()}. " if not runtime_context else ""
         sys_content += (
             f"\n\n{date_prefix}"
-            "Pay attention to each note's as_of, updated, and expires dates: if a fact (such as an age, price, or "
+            "Pay attention to each note's as_of, updated, expires, and delete_after dates: if a fact (such as an age, price, or "
             "temporary status) may be stale or expired relative to today, explicitly mention when it was "
             "recorded and note that it may have changed.\n"
             "Personal Obsidian notes (use if relevant to the user's question):\n"
@@ -575,7 +580,7 @@ def stream_chat(
         date_prefix = f"Today's date is {date.today().isoformat()}. " if not runtime_context else ""
         sys_content += (
             f"\n\n{date_prefix}"
-            "Pay attention to any as_of, updated, or expires dates in the files below.\n"
+            "Pay attention to any as_of, updated, expires, or delete_after dates in the files below.\n"
             "Tagged local file excerpts (answer directly from these excerpts and mention the filename):\n"
             f"{file_context}"
         )

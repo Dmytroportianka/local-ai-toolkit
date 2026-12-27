@@ -334,8 +334,8 @@
       <div class="cmd-grid">
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">ai</span><span class="cmd-model">Text LLM + Laya</span></div>
-          <p>Quick terminal Q&amp;A, piped diffs/logs, or answers from tagged files (with Laya <code>--tag</code> auto-detection).</p>
-          <div class="cmd-ex">ai --tag what was my dividend total</div>
+          <p>Quick terminal Q&amp;A, 24h follow-ups (<code>-r ID</code>), runtime &amp; Laya-routed context (<code>--context</code>), or answers from tagged files including <code>uses:</code>/<code>grows:</code> resource tags.</p>
+          <div class="cmd-ex">ai --tag grows:skills what am I learning?</div>
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">aicmd</span><span class="cmd-model">Text LLM</span></div>
@@ -353,14 +353,14 @@
           <div class="cmd-ex">aisearch -d ~/Documents driver license</div>
         </div>
         <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM</span></div>
-          <p>Reads <code>man</code>, package metadata, and script headers (<code>--exec-help</code> opt-in for named tools only) into Markdown tool cards.</p>
-          <div class="cmd-ex">ailearn --from-history 12</div>
+          <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM + tdf/glow</span></div>
+          <p>Browse &amp; study ordered <code>learn/</code> topics by ID or name in <code>tdf</code>/<code>glow</code> with quiz-gated progression, or passively generate CLI tool cards (<code>--sync</code>, <code>--from-history</code>).</p>
+          <div class="cmd-ex">ailearn &amp;&amp; ailearn 1 --viewer tdf</div>
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">ainote</span><span class="cmd-model">Laya (/v1/systemone)</span></div>
-          <p>Captures thoughts into Obsidian/notes with topic splitting, tags, <code>[[wikilinks]]</code>, and expiry checks.</p>
-          <div class="cmd-ex">ainote "my keyboard type is dasbob"</div>
+          <p>Captures thoughts &amp; daily diary into Obsidian/notes with aggressive multi-tagging, <code>uses</code>/<code>grows</code> resources, timed auto-delete (<code>--until</code>), shell hooks (<code>--events</code>), and <code>agy</code> vault review (<code>--review</code>).</p>
+          <div class="cmd-ex">ainote "conference in Berlin until Jan 15"</div>
         </div>
         <div class="cmd-card">
           <div class="cmd-head"><span class="cmd-name">aihelp</span><span class="cmd-model">Instant (no LLM)</span></div>
@@ -371,6 +371,45 @@
           <div class="cmd-head"><span class="cmd-name">opencode-local</span><span class="cmd-model">Text LLM</span></div>
           <p>Launches OpenCode strictly against your local <code>llama.cpp</code> server (<code>--standalone</code>).</p>
           <div class="cmd-ex">opencode-local .</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Daily Notes, Timed Events &amp; Guided Learning</h2>
+      <p class="section-lead">Turn your Obsidian vault into an active terminal companion — self-cleaning events, resource-aware notes, evening diary nudges, and quiz-gated study tracks.</p>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Timed Auto-Delete &amp; Resource Tagging</h3>
+          <p>Dates like <code>until Jan 15</code> or <code>--until 7d</code> stamp <code>delete_after</code> so temporary notes auto-prune cleanly (cleaning SQLite &amp; backlinks), while predefined <code>## Resources</code> in <code>tags.md</code> tag what each note <code>uses:</code> and <code>grows:</code>.</p>
+          <div class="code-box">
+            <code id="cmd-until">ainote "on vacation in Tokyo until Jan 15"</code>
+            <button class="copy-btn" data-copy="cmd-until">Copy</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Shell Startup Hooks &amp; After-8 PM Diary</h3>
+          <p>Install a fast zero-LLM startup check for <code>fish</code>, <code>bash</code>, or <code>zsh</code> that prunes expired notes, surfaces upcoming events, and nudges your daily <code>diary/YYYY-MM-DD.md</code> once a day after 20:00 (configurable or toggleable).</p>
+          <div class="code-box">
+            <code id="cmd-hook">ainote --install-hook fish &amp;&amp; ainote --diary-config 20:00</code>
+            <button class="copy-btn" data-copy="cmd-hook">Copy</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Quiz-Gated Learning Mode (<code>ailearn</code>)</h3>
+          <p>Drop ordered <code>.md</code> or <code>.pdf</code> lessons into <code>learn/&lt;topic&gt;/</code>. Run <code>ailearn</code> to list all topics with IDs, then <code>ailearn &lt;id|topic&gt;</code> to study in <code>tdf</code> or <code>glow</code> (quiz hidden) and pass the quiz (&ge;80%) to unlock the next lesson.</p>
+          <div class="code-box">
+            <code id="cmd-learn">ailearn &amp;&amp; ailearn 1 --viewer tdf</code>
+            <button class="copy-btn" data-copy="cmd-learn">Copy</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Periodic Deep Review with AGY</h3>
+          <p>Launch <code>agy</code> (or <code>claude</code>, <code>opencode</code>, or local LLM) against your vault to audit duplicates, stale facts, missing resource tags, and obsolete notes with confirmation-first cleanup.</p>
+          <div class="code-box">
+            <code id="cmd-review">ainote --review --agent agy</code>
+            <button class="copy-btn" data-copy="cmd-review">Copy</button>
+          </div>
         </div>
       </div>
     </section>

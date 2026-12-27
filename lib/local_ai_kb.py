@@ -1,6 +1,7 @@
 """Shared cross-platform config, knowledge retrieval, SQLite, and llama.cpp helpers."""
 
-from datetime import date, datetime
+import calendar
+from datetime import date, datetime, timedelta
 import glob
 import hashlib
 import ipaddress
@@ -12,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -54,6 +56,19 @@ DEFAULT_FOLDERS = [
     "~/.config/ai-knowledge",
 ]
 DEFAULT_NOTES_DIR = os.path.expanduser("~/obsidian/thoughts")
+DEFAULT_RESOURCES: dict[str, str] = {
+    "time": "time, hours, schedule, calendar availability, or long-term commitment",
+    "money": "money, budget, spending, cost, fee, income, savings, or financial wealth",
+    "energy": "physical energy, stamina, sleep, rest, or recovery capacity",
+    "focus": "mental focus, deep attention, cognitive bandwidth, or willpower",
+    "health": "physical health, fitness, nutrition, longevity, or mental well-being",
+    "knowledge": "knowledge, understanding, research insights, domain expertise, or wisdom",
+    "skills": "practical skills, craft, technical mastery, or hands-on capability",
+    "relationships": "relationships, family bonds, friendships, trust, or community support",
+    "career": "career trajectory, reputation, portfolio, achievements, or professional growth",
+    "network": "professional network, contacts, mentors, collaborations, or social capital",
+    "equipment": "hardware, tools, workspace, gear, software assets, or physical infrastructure",
+}
 
 CURATED_TOOLS = (
     "rg", "fd", "fzf", "jq", "btop", "nvim", "git", "gh", "docker", "podman",
@@ -704,6 +719,45 @@ def load_tag_taxonomy(path: str | None = None) -> tuple[dict[str, str], dict[str
     return groups, tags, tag_groups, digest
 
 
+def load_resource_taxonomy(path: str | None = None) -> dict[str, str]:
+    """Load predefined resource definitions from the ## Resources section of tags.md, falling back to defaults."""
+    tax_path = os.path.expanduser(path) if path else os.path.join(KNOWLEDGE_DIR, "tags.md")
+    try:
+        with open(tax_path, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError:
+        return dict(DEFAULT_RESOURCES)
+
+    resources: dict[str, str] = {}
+    in_resources = False
+    saw_resources_section = False
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if re.match(r"^#{1,3}\s+", stripped):
+            head = stripped.lstrip("#").strip().lower()
+            if "resource" in head:
+                in_resources = True
+                saw_resources_section = True
+            else:
+                in_resources = False
+            continue
+
+        if not in_resources:
+            continue
+
+        m = re.match(r"^-\s+`?([a-zA-Z0-9._-]+)`?(?:\s*\[[^\]]+\])?\s*:\s*(.+)$", stripped)
+        if m:
+            key = _normalize_tag(m.group(1).strip()).replace(":", "-")
+            desc = m.group(2).strip()
+            if key and desc:
+                resources[key] = desc
+
+    if saw_resources_section and resources:
+        return resources
+    return dict(DEFAULT_RESOURCES)
+
+
 def normalize_for_decision(text: str, filename: str = "", max_chars: int = 1500) -> str:
     parts: list[str] = []
     for line in text.splitlines():
@@ -773,6 +827,9 @@ def classify_two_stage_laya(
     tag_prefix: str = "Is this about",
     extra_questions: dict[str, dict] | None = None,
     flat_cutoff: int = 8,
+    max_groups: int = 3,
+    secondary_group_threshold: float = 0.35,
+    tertiary_group_threshold: float = 0.50,
     timeout: int = 120,
 ) -> dict:
     """Route Laya noul scoring through groups first when the tag set is large."""
@@ -830,10 +887,11 @@ def classify_two_stage_laya(
 
     ranked_g = sorted(group_scores.items(), key=lambda x: x[1], reverse=True)
     selected_groups = [ranked_g[0][0]]
-    if len(ranked_g) >= 2 and (ranked_g[1][1] >= 0.35 or ranked_g[0][1] < 0.65):
+    if max_groups >= 2 and len(ranked_g) >= 2 and (ranked_g[1][1] >= secondary_group_threshold or ranked_g[0][1] < 0.65):
         selected_groups.append(ranked_g[1][0])
-    if len(ranked_g) >= 3 and ranked_g[2][1] >= 0.50:
-        selected_groups.append(ranked_g[2][0])
+    for idx in range(2, min(max_groups, len(ranked_g))):
+        if ranked_g[idx][1] >= tertiary_group_threshold:
+            selected_groups.append(ranked_g[idx][0])
 
     cand_tags = list(
         dict.fromkeys([t for g in selected_groups for t in by_group[g]] + orphan_tags)
@@ -856,6 +914,69 @@ def classify_two_stage_laya(
     }
 
 
+def classify_resources_laya(
+    base_url: str,
+    model_id: str,
+    state: str,
+    resources: dict[str, str],
+    uses_threshold: float = 0.50,
+    grows_threshold: float = 0.50,
+    max_per_side: int = 4,
+    timeout: int = 120,
+) -> dict:
+    """Score which predefined resources a note/activity uses (consumes) or grows (builds)."""
+    if not resources or not state or len(state.strip()) < 4:
+        return {"uses": [], "grows": [], "uses_scores": {}, "grows_scores": {}}
+
+    q_uses = {
+        f"u__{res}": {
+            "type": "noul",
+            "instructions": f"Does this note, activity, or plan use, spend, require, or consume {desc}?",
+        }
+        for res, desc in resources.items()
+    }
+    q_grows = {
+        f"g__{res}": {
+            "type": "noul",
+            "instructions": f"Does this note, activity, or plan grow, build, improve, or strengthen {desc}?",
+        }
+        for res, desc in resources.items()
+    }
+
+    resp_u = call_systemone(base_url, model_id, state, q_uses, timeout=timeout)
+    resp_g = call_systemone(base_url, model_id, state, q_grows, timeout=timeout)
+
+    ans_u = resp_u.get("answers") or {}
+    ans_g = resp_g.get("answers") or {}
+
+    uses_scores = {
+        res: float((ans_u.get(f"u__{res}") or {}).get("noul") or 0.0)
+        for res in resources
+    }
+    grows_scores = {
+        res: float((ans_g.get(f"g__{res}") or {}).get("noul") or 0.0)
+        for res in resources
+    }
+
+    uses_hits = sorted(
+        [(r, s) for r, s in uses_scores.items() if s >= uses_threshold],
+        key=lambda item: item[1],
+        reverse=True,
+    )[:max_per_side]
+    grows_hits = sorted(
+        [(r, s) for r, s in grows_scores.items() if s >= grows_threshold],
+        key=lambda item: item[1],
+        reverse=True,
+    )[:max_per_side]
+
+    return {
+        "uses": [{"resource": r, "score": round(s, 4)} for r, s in uses_hits],
+        "grows": [{"resource": r, "score": round(s, 4)} for r, s in grows_hits],
+        "uses_scores": {r: round(s, 3) for r, s in uses_scores.items()},
+        "grows_scores": {r: round(s, 3) for r, s in grows_scores.items()},
+    }
+
+
 def select_multi_tags(
     tag_scores: dict[str, float],
     group_scores: dict[str, float],
@@ -867,12 +988,13 @@ def select_multi_tags(
     min_secondary_group_conf: float = 0.35,
 ) -> list[dict]:
     """Select primary + relevant secondary tags while filtering low-confidence fallback-group noise."""
+    floor = min(primary_threshold, secondary_threshold)
     hits = sorted(
-        [(t, float(s)) for t, s in tag_scores.items() if float(s) >= primary_threshold],
+        [(t, float(s)) for t, s in tag_scores.items() if float(s) >= floor],
         key=lambda item: item[1],
         reverse=True,
     )
-    if not hits:
+    if not hits or hits[0][1] < primary_threshold:
         return []
 
     tag_groups_lower = {k.lower(): v.lower() for k, v in tag_groups.items()}
@@ -1012,9 +1134,30 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 def _normalize_tag(raw: str) -> str:
     tag = raw.strip().lstrip("#").lower()
     tag = re.sub(r"[\s_]+", "-", tag)
-    tag = re.sub(r"[^a-z0-9.-]", "", tag)
-    tag = re.sub(r"-{2,}", "-", tag).strip("-")
+    tag = re.sub(r"[^a-z0-9.:-]", "", tag)
+    tag = re.sub(r":{2,}", ":", tag)
+    tag = re.sub(r"-{2,}", "-", tag).strip("-:")
     return tag
+
+
+def extract_frontmatter_list(meta: dict, key: str) -> list[str]:
+    raw_val = meta.get(key)
+    if not raw_val:
+        return []
+    if isinstance(raw_val, str):
+        candidates = [p for p in re.split(r"[,\s]+", raw_val) if p.strip()]
+    elif isinstance(raw_val, list):
+        candidates = [str(x) for x in raw_val]
+    else:
+        return []
+    seen: set[str] = set()
+    result: list[str] = []
+    for cand in candidates:
+        t = _normalize_tag(cand)
+        if t and t not in seen:
+            seen.add(t)
+            result.append(t)
+    return result
 
 
 def extract_frontmatter_tags(text: str) -> list[str]:
@@ -1075,12 +1218,454 @@ def _word_set(text: str) -> set[str]:
     return out
 
 
+_MONTH_NAMES: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_WEEKDAY_NAMES: dict[str, int] = {
+    "mon": 0, "monday": 0,
+    "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+}
+_MONTH_ALT = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_WEEKDAY_ALT = (
+    r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|"
+    r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+)
+_SINGLE_DATE_EXPR = (
+    r"(?:"
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    rf"|{_MONTH_ALT}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:(?:,?\s+|\s+of\s+)\d{{4}})?"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH_ALT}\.?(?:,?\s+\d{{4}})?"
+    r"|end\s+of\s+(?:the\s+)?(?:week|month|year)|eow|eom|eoy"
+    r"|tomorrow|today"
+    rf"|(?:(?:this|next)\s+)?{_WEEKDAY_ALT}"
+    r")"
+)
+_UNTIL_TRIGGER_RE = re.compile(
+    r"\b((?:valid\s+|lasts?\s+|runs?\s+|away\s+|out\s+|here\s+|there\s+|open\s+)?"
+    r"(?:untill?|till?|through|thru|up\s+to|ending(?:\s+on)?|ends(?:\s+on)?|"
+    r"delete(?:\s+after|\s+on)?|expires?(?:\s+on)?)\s+(?:the\s+)?"
+    rf"({_SINGLE_DATE_EXPR}))\b",
+    re.IGNORECASE,
+)
+_DATE_RANGE_RE = re.compile(
+    rf"\b(from\s+{_SINGLE_DATE_EXPR}\s+(?:to|untill?|till?|through|thru|-|–|—)\s+({_SINGLE_DATE_EXPR}))\b",
+    re.IGNORECASE,
+)
+_SAME_MONTH_RANGE_RE = re.compile(
+    rf"\b(from\s+({_MONTH_ALT})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\s*(?:to|untill?|till?|through|thru|-|–|—)\s*(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?)\b",
+    re.IGNORECASE,
+)
+_DURATION_FOR_RE = re.compile(
+    r"\b(for\s+(?:the\s+next\s+)?((?:\d+\s*(?:days?|weeks?|months?)|(?:a|an|one)\s+(?:day|week|month))))\b",
+    re.IGNORECASE,
+)
+
+
+def _add_months(d: date, months: int) -> date:
+    total = (d.month - 1) + months
+    year = d.year + total // 12
+    month = (total % 12) + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def parse_date_spec(spec: str, today: date | None = None) -> date | None:
+    """Parse an ISO date, relative offset (7d, 2w, 1m), weekday, or named month date."""
+    if not spec or not isinstance(spec, str):
+        return None
+    ref = today or date.today()
+    s = re.sub(r"\s+", " ", spec.strip()).strip(".,;:!?()[]{}")
+    if not s:
+        return None
+    sl = s.lower()
+
+    if sl == "today":
+        return ref
+    if sl == "tomorrow":
+        return ref + timedelta(days=1)
+    if sl in ("eow", "end of week", "end of the week"):
+        days_to_sun = (6 - ref.weekday()) % 7
+        return ref + timedelta(days=days_to_sun)
+    if sl in ("eom", "end of month", "end of the month"):
+        return date(ref.year, ref.month, calendar.monthrange(ref.year, ref.month)[1])
+    if sl in ("eoy", "end of year", "end of the year"):
+        return date(ref.year, 12, 31)
+
+    m = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", sl)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+
+    m = re.match(r"^\+?(\d+)\s*(d|day|days|w|wk|wks|week|weeks|m|mo|mos|month|months)$", sl)
+    if m:
+        n = int(m.group(1))
+        if n <= 0 or n > 3650:
+            return None
+        unit = m.group(2)
+        if unit in ("d", "day", "days"):
+            return ref + timedelta(days=n)
+        if unit in ("w", "wk", "wks", "week", "weeks"):
+            return ref + timedelta(weeks=n)
+        return _add_months(ref, n)
+
+    m = re.match(r"^(?:a|an|one)\s+(day|week|month)$", sl)
+    if m:
+        unit = m.group(1)
+        if unit == "day":
+            return ref + timedelta(days=1)
+        if unit == "week":
+            return ref + timedelta(weeks=1)
+        return _add_months(ref, 1)
+
+    m = re.match(r"^(?:(this|next)\s+)?([a-z]+)$", sl)
+    if m and m.group(2) in _WEEKDAY_NAMES:
+        qual = m.group(1)
+        target_wd = _WEEKDAY_NAMES[m.group(2)]
+        days_ahead = (target_wd - ref.weekday()) % 7
+        if days_ahead == 0:
+            days_ahead = 7
+        elif qual == "next" and days_ahead <= 6 and ref.weekday() < target_wd:
+            days_ahead += 7
+        return ref + timedelta(days=days_ahead)
+
+    m = re.match(r"^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:,?\s+|\s+of\s+)(\d{4}))?$", sl)
+    if m and m.group(1) in _MONTH_NAMES:
+        month = _MONTH_NAMES[m.group(1)]
+        day = int(m.group(2))
+        if m.group(3):
+            try:
+                return date(int(m.group(3)), month, day)
+            except ValueError:
+                return None
+        for yr in (ref.year, ref.year + 1, ref.year + 2):
+            try:
+                cand = date(yr, month, day)
+            except ValueError:
+                continue
+            if cand >= ref:
+                return cand
+        return None
+
+    m = re.match(r"^(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]+)\.?(?:,?\s+(\d{4}))?$", sl)
+    if m and m.group(2) in _MONTH_NAMES:
+        month = _MONTH_NAMES[m.group(2)]
+        day = int(m.group(1))
+        if m.group(3):
+            try:
+                return date(int(m.group(3)), month, day)
+            except ValueError:
+                return None
+        for yr in (ref.year, ref.year + 1, ref.year + 2):
+            try:
+                cand = date(yr, month, day)
+            except ValueError:
+                continue
+            if cand >= ref:
+                return cand
+        return None
+
+    return None
+
+
+def extract_until_date(text: str, today: date | None = None) -> tuple[str | None, str]:
+    """Detect a future/current end date in natural language (e.g. 'until Jan 15', 'for 3 days')."""
+    if not text or not isinstance(text, str):
+        return None, ""
+    ref = today or date.today()
+    cleaned = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+
+    for rx in (_UNTIL_TRIGGER_RE, _DATE_RANGE_RE):
+        for m in rx.finditer(cleaned):
+            parsed = parse_date_spec(m.group(2), today=ref)
+            if parsed is not None and parsed >= ref:
+                return parsed.isoformat(), m.group(1).strip()
+
+    for m in _SAME_MONTH_RANGE_RE.finditer(cleaned):
+        month_str, end_day, year_str = m.group(2), m.group(3), m.group(4)
+        spec = f"{month_str} {end_day} {year_str}".strip() if year_str else f"{month_str} {end_day}"
+        parsed = parse_date_spec(spec, today=ref)
+        if parsed is not None and parsed >= ref:
+            return parsed.isoformat(), m.group(1).strip()
+
+    for m in _DURATION_FOR_RE.finditer(cleaned):
+        parsed = parse_date_spec(m.group(2), today=ref)
+        if parsed is not None and parsed >= ref:
+            return parsed.isoformat(), m.group(1).strip()
+
+    return None, ""
+
+
+def is_note_delete_due(meta: dict, today: date | None = None) -> tuple[bool, str]:
+    """Return (True, delete_after_iso) when frontmatter delete_after has strictly passed."""
+    raw = str(meta.get("delete_after") or "").strip()
+    if not raw:
+        return False, ""
+    try:
+        due = date.fromisoformat(raw)
+    except ValueError:
+        return False, ""
+    ref = today or date.today()
+    return (ref > due), due.isoformat()
+
+
+def remove_wikilink_from_markdown(markdown: str, target_stem: str) -> str:
+    """Remove bullet entries referencing [[target_stem]] from the ## Related section."""
+    if not markdown or not target_stem:
+        return markdown
+    rel_m = re.search(r"^##\s+Related\s*$", markdown, re.MULTILINE)
+    if not rel_m:
+        return markdown
+
+    sec_start = rel_m.start()
+    body_start = rel_m.end()
+    next_sec = re.search(r"^##\s+", markdown[body_start:], re.MULTILINE)
+    sec_end = body_start + next_sec.start() if next_sec else len(markdown)
+
+    needle = target_stem.strip().lower()
+    sec_lines = markdown[body_start:sec_end].splitlines()
+    kept_lines: list[str] = []
+    removed_any = False
+
+    for line in sec_lines:
+        if re.match(r"^\s*[-*]\s+", line):
+            targets = [os.path.basename(lk).lower() for lk in extract_wikilinks(line)]
+            if needle in targets:
+                removed_any = True
+                continue
+        kept_lines.append(line)
+
+    if not removed_any:
+        return markdown
+
+    before = markdown[:sec_start].rstrip()
+    after = markdown[sec_end:].lstrip("\n")
+    remaining_non_empty = [ln for ln in kept_lines if ln.strip()]
+
+    if remaining_non_empty:
+        new_sec = "## Related\n" + "\n".join(remaining_non_empty)
+        if after:
+            return f"{before}\n\n{new_sec}\n\n{after}".lstrip("\n")
+        return f"{before}\n\n{new_sec}\n".lstrip("\n")
+
+    if after:
+        return f"{before}\n\n{after}".lstrip("\n")
+    return f"{before}\n".lstrip("\n") if before else ""
+
+
+def _refresh_sqlite_note(conn: sqlite3.Connection, abs_path: str, new_text: str) -> None:
+    st = os.stat(abs_path)
+    ocr_ver = 1 if shutil.which("tesseract") is not None else 0
+    conn.execute(
+        """
+        INSERT INTO files (path, mtime_ns, size, ocr_ver, text, needs_ocr)
+        VALUES (?, ?, ?, ?, ?, 0)
+        ON CONFLICT(path) DO UPDATE SET
+            mtime_ns=excluded.mtime_ns,
+            size=excluded.size,
+            ocr_ver=excluded.ocr_ver,
+            text=excluded.text,
+            needs_ocr=0
+        """,
+        (abs_path, st.st_mtime_ns, st.st_size, ocr_ver, new_text),
+    )
+    conn.execute(
+        "UPDATE file_tags SET mtime_ns = ?, size = ? WHERE path = ?",
+        (st.st_mtime_ns, st.st_size, abs_path),
+    )
+
+
+def delete_note_file(
+    abs_path: str,
+    vault_dir: str,
+    conn: sqlite3.Connection | None = None,
+    clean_backlinks: bool = True,
+    dry_run: bool = False,
+) -> dict:
+    """Delete a Markdown note inside vault_dir, removing SQLite index rows and ## Related backlinks."""
+    vault_real = os.path.realpath(vault_dir)
+    abs_real = os.path.realpath(abs_path)
+    if os.path.commonpath([vault_real, abs_real]) != vault_real or abs_real == vault_real:
+        raise ValueError(f"Refusing to delete path outside vault: {abs_path}")
+    if not abs_path.lower().endswith(".md"):
+        raise ValueError(f"Refusing to delete non-Markdown file: {abs_path}")
+
+    rel_path = os.path.relpath(abs_path, vault_dir)
+    stem = os.path.splitext(os.path.basename(abs_path))[0]
+    cleaned_backlinks: list[str] = []
+
+    own_conn = False
+    db_conn = conn
+    if db_conn is None and not dry_run and os.path.isfile(CACHE_DB):
+        try:
+            db_conn = open_index_db(readonly=False)
+            own_conn = True
+        except sqlite3.Error:
+            db_conn = None
+
+    try:
+        if clean_backlinks and os.path.isdir(vault_dir):
+            stem_l = stem.lower()
+            for root, dirs, files in os.walk(vault_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                for fname in sorted(files):
+                    if fname.startswith(".") or not fname.lower().endswith(".md"):
+                        continue
+                    other_abs = os.path.join(root, fname)
+                    if os.path.realpath(other_abs) == abs_real:
+                        continue
+                    try:
+                        with open(other_abs, "r", encoding="utf-8", errors="replace") as f:
+                            raw = f.read()
+                    except OSError:
+                        continue
+                    if stem_l not in [os.path.basename(lk).lower() for lk in extract_wikilinks(raw)]:
+                        continue
+                    updated = remove_wikilink_from_markdown(raw, stem)
+                    if updated != raw:
+                        other_rel = os.path.relpath(other_abs, vault_dir)
+                        cleaned_backlinks.append(other_rel)
+                        if not dry_run:
+                            with open(other_abs, "w", encoding="utf-8") as f:
+                                f.write(updated)
+                            if db_conn is not None:
+                                try:
+                                    _refresh_sqlite_note(db_conn, other_abs, updated)
+                                except sqlite3.Error:
+                                    pass
+
+        if not dry_run:
+            if os.path.exists(abs_path):
+                os.remove(abs_path)
+            if db_conn is not None:
+                try:
+                    for p in {abs_path, abs_real}:
+                        db_conn.execute("DELETE FROM files WHERE path = ?", (p,))
+                        db_conn.execute("DELETE FROM file_tags WHERE path = ?", (p,))
+                except sqlite3.Error:
+                    pass
+                if own_conn:
+                    try:
+                        db_conn.commit()
+                    except sqlite3.Error:
+                        pass
+    finally:
+        if own_conn and db_conn is not None:
+            db_conn.close()
+
+    return {
+        "rel_path": rel_path,
+        "abs_path": abs_path,
+        "stem": stem,
+        "cleaned_backlinks": cleaned_backlinks,
+        "deleted": not dry_run,
+    }
+
+
+def prune_expired_notes(
+    vault_dir: str | None = None,
+    today: date | None = None,
+    dry_run: bool = False,
+    clean_backlinks: bool = True,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
+    """Delete notes whose frontmatter delete_after date has strictly passed (today > delete_after)."""
+    resolved_vault = get_notes_dir(vault_dir)
+    if not os.path.isdir(resolved_vault):
+        return []
+
+    ref = today or date.today()
+    due_notes: list[dict] = []
+    for root, dirs, files in os.walk(resolved_vault):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fname in sorted(files):
+            if fname.startswith(".") or not fname.lower().endswith(".md"):
+                continue
+            abs_p = os.path.join(root, fname)
+            try:
+                with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                    raw = f.read()
+            except OSError:
+                continue
+            meta, _ = parse_frontmatter(raw)
+            due, due_iso = is_note_delete_due(meta, today=ref)
+            if due:
+                stem = os.path.splitext(fname)[0]
+                due_notes.append(
+                    {
+                        "abs_path": abs_p,
+                        "rel_path": os.path.relpath(abs_p, resolved_vault),
+                        "title": str(meta.get("title") or stem),
+                        "delete_after": due_iso,
+                    }
+                )
+
+    if not due_notes:
+        return []
+
+    due_notes.sort(key=lambda item: item["rel_path"])
+    own_conn = False
+    db_conn = conn
+    if db_conn is None and not dry_run and os.path.isfile(CACHE_DB):
+        try:
+            db_conn = open_index_db(readonly=False)
+            own_conn = True
+        except sqlite3.Error:
+            db_conn = None
+
+    results: list[dict] = []
+    try:
+        for item in due_notes:
+            res = delete_note_file(
+                item["abs_path"],
+                resolved_vault,
+                conn=db_conn,
+                clean_backlinks=clean_backlinks,
+                dry_run=dry_run,
+            )
+            res["title"] = item["title"]
+            res["delete_after"] = item["delete_after"]
+            results.append(res)
+        if own_conn and db_conn is not None:
+            try:
+                db_conn.commit()
+            except sqlite3.Error:
+                pass
+    finally:
+        if own_conn and db_conn is not None:
+            db_conn.close()
+
+    return results
+
+
 def load_obsidian_notes(
     query: str,
     vault_dir: str | None = None,
     max_notes: int = 3,
     max_chars: int = 1400,
     include_linked: bool = True,
+    auto_prune: bool = True,
+    today: date | None = None,
 ) -> tuple[str, list[str]]:
     resolved_vault = get_notes_dir(vault_dir)
     if not os.path.isdir(resolved_vault):
@@ -1090,8 +1675,10 @@ def load_obsidian_notes(
     if not token_groups:
         return "", []
 
+    ref = today or date.today()
     notes: list[dict] = []
     stem_map: dict[str, dict] = {}
+    has_expired_auto_delete = False
     for root, dirs, files in os.walk(resolved_vault):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for fname in sorted(files):
@@ -1107,9 +1694,16 @@ def load_obsidian_notes(
                 continue
 
             meta, body = parse_frontmatter(raw)
+            due_delete, delete_after_iso = is_note_delete_due(meta, today=ref)
+            if due_delete:
+                has_expired_auto_delete = True
+                continue
+
             stem = os.path.splitext(fname)[0]
             title = str(meta.get("title") or stem)
             tags = extract_frontmatter_tags(raw)
+            uses_resources = extract_frontmatter_list(meta, "uses_resources")
+            grows_resources = extract_frontmatter_list(meta, "grows_resources")
             summary = str(meta.get("summary") or "")
             updated = str(
                 meta.get("updated")
@@ -1126,7 +1720,9 @@ def load_obsidian_notes(
             )
 
             bold_keys = " ".join(re.findall(r"\*\*([^*:\n]{2,40}):?\*\*", body))
-            t1_words = _word_set(f"{stem} {title} {' '.join(tags)}")
+            t1_words = _word_set(
+                f"{stem} {title} {' '.join(tags)} {' '.join(uses_resources)} {' '.join(grows_resources)}"
+            )
             t_key_words = _word_set(bold_keys)
             t2_words = _word_set(f"{summary} {headings}")
             t3_words = _word_set(body)
@@ -1148,10 +1744,13 @@ def load_obsidian_notes(
                 "stem": stem,
                 "title": title,
                 "tags": tags,
+                "uses_resources": uses_resources,
+                "grows_resources": grows_resources,
                 "summary": summary,
                 "updated": updated,
                 "as_of": as_of,
                 "expires": expires,
+                "delete_after": delete_after_iso,
                 "expiry_reason": expiry_reason,
                 "body": body.strip(),
                 "raw": raw,
@@ -1160,6 +1759,12 @@ def load_obsidian_notes(
             }
             notes.append(entry)
             stem_map[stem.lower()] = entry
+
+    if auto_prune and has_expired_auto_delete:
+        try:
+            prune_expired_notes(resolved_vault, today=ref, dry_run=False, clean_backlinks=True)
+        except (OSError, sqlite3.Error):
+            pass
 
     min_score = 2 if len(token_groups) == 1 else 3
     matched = [n for n in notes if n["score"] >= min_score]
@@ -1185,6 +1790,12 @@ def load_obsidian_notes(
             meta_bits.append(f"updated: {note['updated']}")
         if note.get("expires"):
             meta_bits.append(f"expires: {note['expires']}")
+        if note.get("delete_after"):
+            meta_bits.append(f"delete_after: {note['delete_after']}")
+        if note.get("uses_resources"):
+            meta_bits.append(f"uses: {', '.join(note['uses_resources'])}")
+        if note.get("grows_resources"):
+            meta_bits.append(f"grows: {', '.join(note['grows_resources'])}")
         if note["tags"]:
             meta_bits.append(f"tags: {', '.join(note['tags'])}")
         meta_str = f" [{', '.join(meta_bits)}]" if meta_bits else ""
@@ -1817,6 +2428,9 @@ def collect_person_context(max_chars: int = 420, vault_dir: str | None = None) -
                 if not is_profile_stem and "profile" not in tags:
                     continue
                 meta, _ = parse_frontmatter(raw)
+                due_delete, _ = is_note_delete_due(meta)
+                if due_delete:
+                    continue
                 candidates.append((1 if is_profile_stem else 0, st.st_mtime, fname, meta, raw))
 
         candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -1824,7 +2438,7 @@ def collect_person_context(max_chars: int = 420, vault_dir: str | None = None) -
             if remaining <= 60:
                 break
             meta_bits = []
-            for key in ("as_of", "updated", "expires"):
+            for key in ("as_of", "updated", "expires", "delete_after"):
                 val = str(meta.get(key) or "").strip()
                 if val:
                     meta_bits.append(f"{key}: {val}")
@@ -1942,3 +2556,841 @@ def route_context_tools_laya(
             hits.append((name, round(score, 2)))
     hits.sort(key=lambda item: item[1], reverse=True)
     return hits
+
+
+DEFAULT_DIARY_AFTER = "20:00"
+LEARN_PASS_THRESHOLD = 0.80
+SUPPORTED_LEARN_VIEWERS = ("auto", "glow", "tdf", "less", "cat")
+_QUIZ_HEADING_RE = re.compile(r"^##\s+(?:Quiz|Test|Questions)\b.*$", re.MULTILINE | re.IGNORECASE)
+
+
+def get_ainote_state_path() -> str:
+    return os.path.expanduser(os.environ.get("AINOTE_STATE_FILE") or "~/.cache/aisearch/ainote_state.json")
+
+
+def load_ainote_state() -> dict:
+    path = get_ainote_state_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ainote_state(state: dict) -> None:
+    path = get_ainote_state_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, sort_keys=True)
+            f.write("\n")
+    except OSError:
+        pass
+
+
+def parse_hhmm(raw: str) -> tuple[int, int] | None:
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(raw or ""))
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute
+
+
+def get_diary_reminder_config(state: dict | None = None) -> tuple[bool, str, tuple[int, int]]:
+    st = load_ainote_state() if state is None else state
+    enabled = bool(st.get("diary_enabled", True))
+    raw_after = str(st.get("diary_after") or DEFAULT_DIARY_AFTER).strip()
+    parsed = parse_hhmm(raw_after)
+    if parsed is None:
+        parsed = (20, 0)
+        raw_after = DEFAULT_DIARY_AFTER
+    else:
+        raw_after = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    return enabled, raw_after, parsed
+
+
+def resolve_learn_dir(vault_dir: str | None = None, explicit_learn_dir: str | None = None) -> str:
+    if explicit_learn_dir:
+        return os.path.expanduser(explicit_learn_dir)
+    return os.path.join(get_notes_dir(vault_dir), "learn")
+
+
+def _natural_sort_key(path_str: str) -> list:
+    parts: list = []
+    for seg in path_str.replace("\\", "/").split("/"):
+        seg_key = [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", seg)]
+        parts.append(seg_key)
+    return parts
+
+
+def strip_quiz_section(raw_md: str) -> str:
+    """Return study-ready Markdown with frontmatter and ## Quiz section removed."""
+    meta, body = parse_frontmatter(raw_md)
+    m = _QUIZ_HEADING_RE.search(body)
+    if m:
+        body_start = m.end()
+        next_h2 = re.search(r"^##\s+", body[body_start:], re.MULTILINE)
+        if next_h2:
+            study_body = body[: m.start()].rstrip() + "\n\n" + body[body_start + next_h2.start() :].lstrip("\n")
+        else:
+            study_body = body[: m.start()].rstrip()
+    else:
+        study_body = body.strip()
+
+    study_body = study_body.strip()
+    title = str(meta.get("title") or "").strip()
+    if title and not re.search(r"^#\s+", study_body, re.MULTILINE):
+        study_body = f"# {title}\n\n{study_body}" if study_body else f"# {title}"
+    return study_body.rstrip() + "\n" if study_body else ""
+
+
+def parse_lesson_quiz(raw_md: str) -> list[dict]:
+    """Parse ## Quiz section into structured multiple-choice and short-answer questions."""
+    _, body = parse_frontmatter(raw_md)
+    m = _QUIZ_HEADING_RE.search(body)
+    if not m:
+        return []
+    sec_start = m.end()
+    next_h2 = re.search(r"^##\s+", body[sec_start:], re.MULTILINE)
+    quiz_text = body[sec_start : sec_start + next_h2.start()] if next_h2 else body[sec_start:]
+
+    questions: list[dict] = []
+    current: dict | None = None
+
+    def flush() -> None:
+        nonlocal current
+        if current is None:
+            return
+        if current["options"] and current["correct_indices"]:
+            current["type"] = "mcq"
+            questions.append(current)
+        elif current["answer"]:
+            current["type"] = "short"
+            questions.append(current)
+        current = None
+
+    for raw_line in quiz_text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        q_num = re.match(r"^\s*\d+[.)]\s+(.+)$", line)
+        q_head = re.match(r"^#{3,4}\s+(?:Q\d+[:.)]?\s*|\d+[.)]\s*)?(.+)$", stripped, re.IGNORECASE)
+        if q_num or q_head:
+            flush()
+            prompt_txt = (q_num.group(1) if q_num else q_head.group(1)).strip()
+            current = {
+                "prompt": prompt_txt,
+                "options": [],
+                "correct_indices": [],
+                "answer": "",
+                "explanation": "",
+            }
+            continue
+
+        if current is None:
+            continue
+
+        opt_m = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$", line)
+        if opt_m:
+            is_correct = opt_m.group(1).lower() == "x"
+            opt_text = opt_m.group(2).strip()
+            idx = len(current["options"])
+            current["options"].append(opt_text)
+            if is_correct:
+                current["correct_indices"].append(idx)
+            continue
+
+        ans_m = re.match(r"^\s*>?\s*(?:\*\*)?Answer(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+        if ans_m:
+            current["answer"] = ans_m.group(1).strip()
+            continue
+
+        exp_m = re.match(r"^\s*>?\s*(?:\*\*)?Explanation(?:\*\*)?\s*:\s*(.+)$", stripped, re.IGNORECASE)
+        if exp_m:
+            current["explanation"] = exp_m.group(1).strip()
+            continue
+
+    flush()
+    return questions
+
+
+def render_quiz_markdown(questions: list[dict]) -> str:
+    lines = ["## Quiz", ""]
+    for idx, q in enumerate(questions, start=1):
+        lines.append(f"{idx}. {q['prompt']}")
+        if q.get("type") == "mcq" or q.get("options"):
+            correct_set = set(q.get("correct_indices") or [])
+            for o_idx, opt in enumerate(q.get("options") or []):
+                mark = "x" if o_idx in correct_set else " "
+                lines.append(f"   - [{mark}] {opt}")
+        elif q.get("answer"):
+            lines.append(f"   > Answer: {q['answer']}")
+        if q.get("explanation"):
+            lines.append(f"   > Explanation: {q['explanation']}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def scan_learn_lessons(learn_dir: str, vault_dir: str | None = None) -> list[dict]:
+    if not os.path.isdir(learn_dir):
+        return []
+    lessons: list[dict] = []
+    for root, dirs, files in os.walk(learn_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".md", ".pdf"):
+                continue
+            abs_p = os.path.join(root, fname)
+            rel_p = os.path.relpath(abs_p, learn_dir).replace("\\", "/")
+            topic = rel_p.split("/", 1)[0] if "/" in rel_p else ""
+            vault_rel = (
+                os.path.relpath(abs_p, vault_dir).replace("\\", "/")
+                if vault_dir and os.path.commonpath([os.path.realpath(vault_dir), os.path.realpath(abs_p)]) == os.path.realpath(vault_dir)
+                else rel_p
+            )
+            stem = os.path.splitext(fname)[0]
+            title = stem
+            raw = ""
+            has_quiz = False
+            if ext == ".md":
+                try:
+                    with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                meta, body = parse_frontmatter(raw)
+                if meta.get("title"):
+                    title = str(meta["title"]).strip()
+                else:
+                    h1 = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
+                    if h1:
+                        title = h1.group(1).strip()
+                has_quiz = len(parse_lesson_quiz(raw)) > 0
+
+            lessons.append(
+                {
+                    "id": 0,
+                    "topic": topic,
+                    "rel_path": rel_p,
+                    "vault_rel_path": vault_rel,
+                    "abs_path": abs_p,
+                    "stem": stem,
+                    "ext": ext,
+                    "title": title,
+                    "has_quiz": has_quiz,
+                    "raw": raw,
+                }
+            )
+
+    lessons.sort(key=lambda item: _natural_sort_key(item["rel_path"]))
+    for idx, ls in enumerate(lessons, start=1):
+        ls["id"] = idx
+    return lessons
+
+
+def _learn_state_key(learn_dir: str) -> str:
+    return os.path.realpath(learn_dir)
+
+
+def get_learn_progress(state: dict, learn_dir: str) -> dict[str, dict]:
+    learn_root = state.get("learn")
+    if not isinstance(learn_root, dict):
+        return {}
+    bucket = learn_root.get(_learn_state_key(learn_dir))
+    if not isinstance(bucket, dict):
+        return {}
+    comp = bucket.get("completed")
+    return dict(comp) if isinstance(comp, dict) else {}
+
+
+def save_learn_completion(
+    learn_dir: str,
+    rel_path: str,
+    correct: int,
+    total: int,
+    today: date,
+) -> None:
+    state = load_ainote_state()
+    learn_root = state.setdefault("learn", {})
+    if not isinstance(learn_root, dict):
+        learn_root = {}
+        state["learn"] = learn_root
+    key = _learn_state_key(learn_dir)
+    bucket = learn_root.setdefault(key, {})
+    completed = bucket.setdefault("completed", {})
+    pct = round((correct / total) * 100) if total > 0 else 100
+    completed[rel_path] = {
+        "passed_on": today.isoformat(),
+        "score": f"{correct}/{total}",
+        "pct": pct,
+    }
+    save_ainote_state(state)
+
+
+def reset_learn_progress(learn_dir: str, rel_path: str | None = None) -> int:
+    state = load_ainote_state()
+    learn_root = state.get("learn")
+    if not isinstance(learn_root, dict):
+        return 0
+    key = _learn_state_key(learn_dir)
+    bucket = learn_root.get(key)
+    if not isinstance(bucket, dict) or not isinstance(bucket.get("completed"), dict):
+        return 0
+    completed = bucket["completed"]
+    if rel_path is None:
+        count = len(completed)
+        completed.clear()
+    else:
+        count = 1 if completed.pop(rel_path, None) is not None else 0
+    save_ainote_state(state)
+    return count
+
+
+def group_lessons_by_topic(lessons: list[dict]) -> list[tuple[str, list[dict]]]:
+    order: list[str] = []
+    buckets: dict[str, list[dict]] = {}
+    for ls in lessons:
+        t = ls.get("topic") or ""
+        if t not in buckets:
+            buckets[t] = []
+            order.append(t)
+        buckets[t].append(ls)
+    return [(t, buckets[t]) for t in order]
+
+
+def get_next_unlocked_lesson(lessons: list[dict], completed: dict[str, dict]) -> tuple[int | None, dict | None]:
+    for idx, ls in enumerate(lessons):
+        if ls["rel_path"] not in completed:
+            return idx, ls
+    return None, None
+
+
+def is_lesson_unlocked(lesson: dict, lessons: list[dict], completed: dict[str, dict]) -> tuple[bool, dict | None]:
+    if lesson["rel_path"] in completed:
+        return True, None
+    topic = lesson.get("topic") or ""
+    same_topic = [ls for ls in lessons if (ls.get("topic") or "") == topic]
+    _, first_pending = get_next_unlocked_lesson(same_topic, completed)
+    if first_pending is None or first_pending["rel_path"] == lesson["rel_path"]:
+        return True, None
+    return False, first_pending
+
+
+def resolve_learn_target(target: str, lessons: list[dict]) -> tuple[str, dict | list[dict] | None]:
+    raw = target.strip()
+    if not raw:
+        return "none", None
+    if raw.isdigit():
+        num = int(raw)
+        if 1 <= num <= len(lessons):
+            return "lesson", lessons[num - 1]
+        return "none", None
+
+    needle = raw.lstrip("/\\").replace("\\", "/").lower()
+    if needle.startswith("learn/"):
+        needle = needle[6:]
+
+    # Match topic folder name first (e.g. "rust")
+    topic_hits = [ls for ls in lessons if (ls.get("topic") or "").lower() == needle]
+    if topic_hits:
+        return "topic", topic_hits
+
+    needle_md = needle if needle.endswith((".md", ".pdf")) else f"{needle}.md"
+    for ls in lessons:
+        if ls["rel_path"].lower() in (needle, needle_md):
+            return "lesson", ls
+    stem_needle = os.path.splitext(os.path.basename(needle))[0]
+    for ls in lessons:
+        if ls["stem"].lower() == stem_needle or ls["title"].lower() == needle:
+            return "lesson", ls
+    return "none", None
+
+
+def convert_md_to_pdf(md_path: str, pdf_path: str) -> bool:
+    pandoc = shutil.which("pandoc")
+    if not pandoc:
+        return False
+    groff = shutil.which("groff")
+    if groff:
+        p1 = subprocess.run([pandoc, md_path, "-t", "ms"], capture_output=True, check=False)
+        if p1.returncode == 0 and p1.stdout:
+            p2 = subprocess.run([groff, "-ms", "-Tpdf"], input=p1.stdout, capture_output=True, check=False)
+            if p2.returncode == 0 and p2.stdout.startswith(b"%PDF"):
+                with open(pdf_path, "wb") as f:
+                    f.write(p2.stdout)
+                return True
+    p = subprocess.run([pandoc, md_path, "-o", pdf_path], capture_output=True, check=False)
+    return p.returncode == 0 and os.path.isfile(pdf_path) and os.path.getsize(pdf_path) > 0
+
+
+def _pick_pdf_viewer() -> tuple[str, str]:
+    for cand in ("tdf", "zathura", "mupdf", "evince", "okular", "open"):
+        found = shutil.which(cand)
+        if found:
+            return cand, found
+    return "", ""
+
+
+def open_lesson_in_viewer(lesson: dict, viewer: str = "auto") -> str:
+    """Display lesson (without quiz answers) in glow/tdf/PDF viewer/less/cat and return backend used."""
+    vw = (viewer or "auto").strip().lower()
+
+    if lesson["ext"] == ".pdf":
+        if vw in ("auto", "tdf"):
+            v_name, v_bin = _pick_pdf_viewer()
+            if v_bin:
+                subprocess.run([v_bin, lesson["abs_path"]], check=False)
+                return v_name
+        pdftotext = shutil.which("pdftotext")
+        if pdftotext:
+            res = subprocess.run([pdftotext, lesson["abs_path"], "-"], capture_output=True, text=True, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                less_bin = shutil.which("less")
+                if vw != "cat" and less_bin and sys.stdout.isatty():
+                    subprocess.run([less_bin, "-R"], input=res.stdout, text=True, check=False)
+                    return "less"
+                print(res.stdout)
+                return "cat"
+        print(f"Lesson PDF: {lesson['abs_path']} (install 'tdf' to view PDFs in terminal)")
+        return "path"
+
+    study_md = strip_quiz_section(lesson["raw"])
+    if vw == "cat":
+        print(study_md, end="")
+        return "cat"
+
+    with tempfile.TemporaryDirectory(prefix="ainote_learn_") as tmp_dir:
+        tmp_md = os.path.join(tmp_dir, f"{lesson['stem']}.md")
+        with open(tmp_md, "w", encoding="utf-8") as f:
+            f.write(study_md)
+
+        if vw == "tdf":
+            v_name, v_bin = _pick_pdf_viewer()
+            tmp_pdf = os.path.join(tmp_dir, f"{lesson['stem']}.pdf")
+            if v_bin and convert_md_to_pdf(tmp_md, tmp_pdf):
+                subprocess.run([v_bin, tmp_pdf], check=False)
+                return v_name
+            print(
+                "Warning: could not render Markdown to PDF for tdf (needs tdf + pandoc/groff); falling back.",
+                file=sys.stderr,
+            )
+
+        glow_bin = shutil.which("glow")
+        if vw in ("auto", "glow", "tdf") and glow_bin:
+            subprocess.run([glow_bin, "-p", tmp_md], check=False)
+            return "glow"
+
+        less_bin = shutil.which("less")
+        if less_bin and sys.stdout.isatty():
+            subprocess.run([less_bin, "-R", tmp_md], check=False)
+            return "less"
+
+        print(study_md, end="")
+        return "cat"
+
+
+def _extract_first_json_object(raw: str) -> dict | None:
+    cleaned = raw.strip()
+    fence = re.match(r"^```(?:json)?\s*\n(.*?)\n```$", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence:
+        cleaned = fence.group(1).strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    start = cleaned.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(cleaned)):
+        ch = cleaned[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    parsed = json.loads(cleaned[start : idx + 1])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    return None
+    return None
+
+
+def generate_quiz_with_llm(lesson: dict, model_override: str | None = None) -> list[dict]:
+    study_text = ""
+    if lesson["ext"] == ".md":
+        study_text = strip_quiz_section(lesson["raw"]).strip()
+    else:
+        pdftotext = shutil.which("pdftotext")
+        if pdftotext:
+            res = subprocess.run([pdftotext, lesson["abs_path"], "-"], capture_output=True, text=True, check=False)
+            if res.returncode == 0:
+                study_text = res.stdout.strip()
+
+    if len(study_text) < 20:
+        return []
+
+    base_url, models = ensure_server()
+    text_model, tm_info = pick_best_text_model(models, model_override)
+    tm_status = ((tm_info or {}).get("status") or {}).get("value")
+    if tm_info is not None and tm_status != "loaded":
+        print(f"(loading {text_model}...)", file=sys.stderr, flush=True)
+
+    system_prompt = (
+        "You create concise comprehension quizzes strictly grounded in the provided lesson.\n"
+        "Return ONLY valid JSON: "
+        '{"questions": [{"prompt": "<question>", "options": ["<opt A>", "<opt B>", "<opt C>", "<opt D>"], '
+        '"correct_index": 0, "explanation": "<1 short sentence>"}]}.\n'
+        "Generate 3 to 5 multiple-choice questions testing key concepts from the lesson."
+    )
+    user_prompt = f"Lesson ({lesson['title']}):\n{study_text[:6000]}"
+    payload = {
+        "model": text_model,
+        "stream": False,
+        "temperature": 0.1,
+        "max_tokens": 900,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen_local(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        print(f"Error: quiz generation request failed: {e}", file=sys.stderr)
+        return []
+
+    raw_resp = (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+    parsed = _extract_first_json_object(raw_resp) or {}
+    raw_qs = parsed.get("questions") or []
+    if not isinstance(raw_qs, list):
+        return []
+
+    validated: list[dict] = []
+    for item in raw_qs[:6]:
+        if not isinstance(item, dict):
+            continue
+        prompt = str(item.get("prompt") or "").strip()
+        options = [str(o).strip() for o in (item.get("options") or []) if str(o).strip()]
+        try:
+            c_idx = int(item.get("correct_index"))
+        except (TypeError, ValueError):
+            continue
+        if not prompt or len(options) < 2 or not (0 <= c_idx < len(options)):
+            continue
+        validated.append(
+            {
+                "type": "mcq",
+                "prompt": prompt,
+                "options": options,
+                "correct_indices": [c_idx],
+                "answer": "",
+                "explanation": str(item.get("explanation") or "").strip(),
+            }
+        )
+    return validated
+
+
+def grade_mcq_input(raw_answer: str, num_options: int, correct_indices: list[int]) -> bool:
+    tokens = [t.strip().lower() for t in re.split(r"[\s,;]+", raw_answer.strip()) if t.strip()]
+    if not tokens:
+        return False
+    chosen: set[int] = set()
+    for tok in tokens:
+        tok = tok.rstrip(".)")
+        if len(tok) == 1 and "a" <= tok <= "z":
+            idx = ord(tok) - ord("a")
+        elif tok.isdigit():
+            idx = int(tok) - 1
+        else:
+            return False
+        if not (0 <= idx < num_options):
+            return False
+        chosen.add(idx)
+    return chosen == set(correct_indices)
+
+
+def _norm_short_answer(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def run_interactive_quiz(questions: list[dict], lesson_title: str) -> tuple[int, int, bool]:
+    use_color = sys.stdout.isatty()
+    total = len(questions)
+    correct = 0
+
+    print(f"\n=== Quiz: {lesson_title} ({total} question{'s' if total != 1 else ''}) ===")
+    for q_idx, q in enumerate(questions, start=1):
+        print(f"\nQ{q_idx}/{total}. {q['prompt']}")
+        if q.get("type") == "mcq" or q.get("options"):
+            opts_list = q["options"]
+            for o_idx, opt in enumerate(opts_list):
+                letter = chr(ord("a") + o_idx)
+                print(f"   {letter}) {opt}")
+            multi_hint = " (comma-separated if multiple)" if len(q["correct_indices"]) > 1 else ""
+            raw = input(f"Your answer{multi_hint}: ").strip()
+            is_right = grade_mcq_input(raw, len(opts_list), q["correct_indices"])
+            expected_labels = ", ".join(
+                f"{chr(ord('a') + ci)}) {opts_list[ci]}" for ci in q["correct_indices"]
+            )
+            if is_right:
+                correct += 1
+                msg = "\033[1;32mCorrect!\033[0m" if use_color else "Correct!"
+                print(f"  {msg}")
+            else:
+                msg = "\033[1;31mIncorrect.\033[0m" if use_color else "Incorrect."
+                print(f"  {msg} Correct answer: {expected_labels}")
+        else:
+            raw = input("Your answer: ").strip()
+            expected = q.get("answer") or ""
+            norm_u = _norm_short_answer(raw)
+            norm_e = _norm_short_answer(expected)
+            if norm_u and norm_e and (norm_u == norm_e or (len(norm_e) >= 4 and norm_e in norm_u)):
+                correct += 1
+                msg = "\033[1;32mCorrect!\033[0m" if use_color else "Correct!"
+                print(f"  {msg} (Expected: {expected})")
+            else:
+                print(f"  Expected answer: {expected}")
+                self_ok = input("  Did your answer cover this? [y/N]: ").strip().lower()
+                if self_ok in ("y", "yes"):
+                    correct += 1
+
+        if q.get("explanation"):
+            print(f"  Explanation: {q['explanation']}")
+
+    pct = (correct / total) if total > 0 else 0.0
+    passed = total > 0 and pct >= LEARN_PASS_THRESHOLD
+    return correct, total, passed
+
+
+def print_learn_topics_list(learn_dir: str, lessons: list[dict], completed: dict[str, dict]) -> None:
+    use_color = sys.stdout.isatty()
+    grouped = group_lessons_by_topic(lessons)
+    multi_topic = len(grouped) > 1 or (len(grouped) == 1 and grouped[0][0] != "")
+
+    print(f"Learning topics & lessons ({learn_dir}):")
+    for topic, t_lessons in grouped:
+        t_done = sum(1 for ls in t_lessons if ls["rel_path"] in completed)
+        t_next_idx, _ = get_next_unlocked_lesson(t_lessons, completed)
+        if multi_topic:
+            label = topic or "general"
+            print(f"\nTopic: {label} ({t_done}/{len(t_lessons)} done)")
+        for t_idx, ls in enumerate(t_lessons):
+            rel = ls["rel_path"]
+            quiz_hint = "quiz" if ls["has_quiz"] else "auto-quiz"
+            if rel in completed:
+                info = completed[rel]
+                badge = f"[DONE {info.get('score', '?')}]"
+                badge_c = f"\033[1;32m{badge}\033[0m" if use_color else badge
+            elif t_next_idx is not None and t_idx == t_next_idx:
+                badge = "[NEXT]"
+                badge_c = f"\033[1;36m{badge}\033[0m" if use_color else badge
+            else:
+                badge = "[LOCKED]"
+                badge_c = f"\033[2m{badge}\033[0m" if use_color else badge
+            print(f"  [{ls['id']}] {badge_c:14} {rel}  — {ls['title']} ({quiz_hint})")
+
+    done_cnt = sum(1 for ls in lessons if ls["rel_path"] in completed)
+    print(f"\nProgress: {done_cnt}/{len(lessons)} lessons completed.")
+    print("Run: ailearn <id|topic|name> [--viewer tdf|glow|auto]")
+
+
+def run_learn_session(
+    vault_dir: str,
+    learn_dir_override: str | None = None,
+    target: str | None = None,
+    list_only: bool = False,
+    reset: bool = False,
+    viewer: str = "auto",
+    quiz_only: bool = False,
+    write_quiz: bool = False,
+    dry_run: bool = False,
+    model_override: str | None = None,
+    today: date | None = None,
+    open_viewer_fn=None,
+    generate_quiz_fn=None,
+) -> None:
+    ref = today or date.today()
+    learn_dir = resolve_learn_dir(vault_dir, learn_dir_override)
+    lessons = scan_learn_lessons(learn_dir, vault_dir=vault_dir)
+    viewer_fn = open_viewer_fn or open_lesson_in_viewer
+    quiz_gen_fn = generate_quiz_fn or (lambda ls: generate_quiz_with_llm(ls, model_override=model_override))
+
+    if reset:
+        if target:
+            kind, matched = resolve_learn_target(target, lessons)
+            if kind == "none" or matched is None:
+                print(f"Error: lesson/topic not found in {learn_dir}: {target}", file=sys.stderr)
+                sys.exit(1)
+            if kind == "topic":
+                if dry_run:
+                    print(f"Would reset progress for topic '{target}' ({len(matched)} lessons)")
+                    return
+                cnt = sum(reset_learn_progress(learn_dir, ls["rel_path"]) for ls in matched)
+                print(f"Reset learn progress for topic '{target}' ({cnt} lesson(s) cleared).")
+                return
+            if dry_run:
+                print(f"Would reset progress for {matched['rel_path']}")
+                return
+            reset_learn_progress(learn_dir, matched["rel_path"])
+            print(f"Reset learn progress for {matched['rel_path']}.")
+            return
+        if dry_run:
+            print(f"Would reset all learn progress for {learn_dir}")
+            return
+        cnt = reset_learn_progress(learn_dir, None)
+        print(f"Reset learn progress ({cnt} completed lesson(s) cleared).")
+        return
+
+    if not lessons:
+        print(f"No lessons (.md or .pdf) found in {learn_dir}.")
+        print("Populate that folder with ordered Markdown lessons (e.g. learn/rust/01-ownership.md with a '## Quiz' section) and run 'ailearn'.")
+        return
+
+    completed = get_learn_progress(load_ainote_state(), learn_dir)
+    if list_only:
+        print_learn_topics_list(learn_dir, lessons, completed)
+        return
+
+    track_lessons = lessons
+    if target:
+        kind, matched = resolve_learn_target(target, lessons)
+        if kind == "none" or matched is None:
+            print(f"Error: lesson or topic not found in {learn_dir}: {target}", file=sys.stderr)
+            sys.exit(1)
+        if kind == "topic":
+            track_lessons = matched
+            t_idx, t_next = get_next_unlocked_lesson(track_lessons, completed)
+            if t_next is None or t_idx is None:
+                print(f"All {len(track_lessons)} lessons in topic '{target}' are completed!")
+                print(f"Re-open any lesson by ID/name or run 'ailearn --reset {target}'.")
+                return
+            current_idx = t_idx
+        else:
+            unlocked, blocker = is_lesson_unlocked(matched, lessons, completed)
+            if not unlocked and blocker is not None:
+                print(
+                    f"Locked: pass the quiz for '{blocker['rel_path']}' first to unlock '{matched['rel_path']}'.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            topic = matched.get("topic") or ""
+            track_lessons = [ls for ls in lessons if (ls.get("topic") or "") == topic]
+            current_idx = next(i for i, ls in enumerate(track_lessons) if ls["rel_path"] == matched["rel_path"])
+    else:
+        next_idx, next_lesson = get_next_unlocked_lesson(lessons, completed)
+        if next_lesson is None or next_idx is None:
+            print(f"All {len(lessons)} lessons in {learn_dir} are completed!")
+            print("Add new lessons to that folder, re-open any lesson by ID/name, or run 'ailearn --reset'.")
+            return
+        topic = next_lesson.get("topic") or ""
+        track_lessons = [ls for ls in lessons if (ls.get("topic") or "") == topic]
+        current_idx = next(i for i, ls in enumerate(track_lessons) if ls["rel_path"] == next_lesson["rel_path"])
+
+    cur_quiz_only = quiz_only
+    while current_idx < len(track_lessons):
+        lesson = track_lessons[current_idx]
+        if dry_run:
+            q_cnt = len(parse_lesson_quiz(lesson["raw"])) if lesson["ext"] == ".md" else 0
+            q_desc = f"{q_cnt} embedded quiz question(s)" if q_cnt else "would generate quiz via local LLM"
+            print(f"Would study: [{lesson['id']}] {lesson['rel_path']} ({lesson['title']}) via --viewer {viewer} -> {q_desc}")
+            return
+
+        if not cur_quiz_only:
+            print(
+                f"\nOpening lesson {current_idx + 1}/{len(track_lessons)}: "
+                f"[{lesson['id']}] {lesson['title']} ({lesson['rel_path']})",
+                file=sys.stderr,
+            )
+            viewer_fn(lesson, viewer=viewer)
+            ready = input("\nReady for the quiz? [Y/n/r(e-read)]: ").strip().lower()
+            if ready == "r":
+                continue
+            if ready in ("n", "no", "q", "quit"):
+                print("Paused before quiz. Run 'ailearn' when you're ready to test and unlock the next lesson.")
+                return
+
+        questions = parse_lesson_quiz(lesson["raw"]) if lesson["ext"] == ".md" else []
+        if not questions:
+            print("No embedded ## Quiz section found; generating quiz from lesson...", file=sys.stderr, flush=True)
+            questions = quiz_gen_fn(lesson)
+            if not questions:
+                print(
+                    f"Error: could not parse or generate quiz questions for '{lesson['rel_path']}'. "
+                    "Add a '## Quiz' section to the lesson Markdown.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            if lesson["ext"] == ".md" and write_quiz:
+                quiz_md = render_quiz_markdown(questions)
+                updated_raw = lesson["raw"].rstrip() + "\n\n" + quiz_md
+                with open(lesson["abs_path"], "w", encoding="utf-8") as f:
+                    f.write(updated_raw)
+                lesson["raw"] = updated_raw
+                lesson["has_quiz"] = True
+                print(f"Saved generated ## Quiz into {lesson['rel_path']}.", file=sys.stderr)
+
+        while True:
+            correct, total, passed = run_interactive_quiz(questions, lesson["title"])
+            pct = round((correct / total) * 100) if total else 0
+            if passed:
+                save_learn_completion(learn_dir, lesson["rel_path"], correct, total, ref)
+                completed[lesson["rel_path"]] = {
+                    "passed_on": ref.isoformat(),
+                    "score": f"{correct}/{total}",
+                    "pct": pct,
+                }
+                print(f"\nPASSED: {correct}/{total} ({pct}%) — '{lesson['rel_path']}' completed!")
+                if current_idx + 1 < len(track_lessons):
+                    nxt = track_lessons[current_idx + 1]
+                    print(f"Unlocked next lesson: [{nxt['id']}] {nxt['rel_path']} ({nxt['title']})")
+                    cont = input(f"Continue to '{nxt['rel_path']}' now? [y/N]: ").strip().lower()
+                    if cont in ("y", "yes"):
+                        current_idx += 1
+                        cur_quiz_only = False
+                        break
+                else:
+                    print(f"All {len(track_lessons)} lessons in this track completed!")
+                return
+
+            need_pct = int(LEARN_PASS_THRESHOLD * 100)
+            print(f"\nScore: {correct}/{total} ({pct}%) — need >= {need_pct}% to pass and unlock the next lesson.")
+            retry = input("[r]e-read lesson, [t]ake quiz again, [q]uit [t]: ").strip().lower() or "t"
+            if retry == "r":
+                cur_quiz_only = False
+                break
+            if retry in ("q", "quit", "n", "no"):
+                print("Lesson remains locked until you pass the quiz.")
+                return

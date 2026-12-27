@@ -1,5 +1,6 @@
 """Unit tests for bin/* CLI scripts (no LLM server or network required)."""
 
+from datetime import date, datetime, timedelta
 import importlib.machinery
 import importlib.util
 import io
@@ -725,6 +726,962 @@ class TestAinoteCli(unittest.TestCase):
         self.assertIn("- **Name:** Alex Example", deleted)
         self.assertFalse(empty_flag)
         self.assertIn("## Related\n- [[Hardware Setup]]", deleted)
+
+    def test_parse_args_until_prune_and_delete(self) -> None:
+        opts_u = ainote_mod.parse_args(["--until", "2027-01-15", "conference in Berlin"])
+        self.assertEqual(opts_u["delete_after"], "2027-01-15")
+        self.assertEqual(opts_u["thought"], "conference in Berlin")
+
+        opts_p = ainote_mod.parse_args(["--prune", "--dry-run"])
+        self.assertTrue(opts_p["prune_mode"])
+        self.assertTrue(opts_p["dry_run"])
+
+        opts_d = ainote_mod.parse_args(["--delete", "travel/Trip.md", "other-note"])
+        self.assertEqual(opts_d["delete_targets"], ["travel/Trip.md", "other-note"])
+
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as cm:
+                ainote_mod.parse_args(["--until", "not-a-date", "hi"])
+            self.assertEqual(cm.exception.code, 2)
+
+            with self.assertRaises(SystemExit) as cm2:
+                ainote_mod.parse_args(["--delete", "Trip", "--prune"])
+            self.assertEqual(cm2.exception.code, 2)
+
+    def test_group_clauses_separates_auto_delete_from_permanent(self) -> None:
+        classified = [
+            {
+                "text": "I love visiting Japan.",
+                "primary_tag": "travel",
+                "group": "personal",
+                "group_conf": 0.9,
+                "folder": "travel",
+                "tags": [{"tag": "travel", "score": 0.9}],
+                "is_expiring": False,
+                "exp_score": 0.1,
+                "detected_until": "",
+                "detected_until_phrase": "",
+            },
+            {
+                "text": "I am in Tokyo until 2027-01-10.",
+                "primary_tag": "travel",
+                "group": "personal",
+                "group_conf": 0.9,
+                "folder": "travel",
+                "tags": [{"tag": "travel", "score": 0.9}],
+                "is_expiring": False,
+                "exp_score": 0.2,
+                "detected_until": "2027-01-10",
+                "detected_until_phrase": "until 2027-01-10",
+            },
+        ]
+        grouped = ainote_mod.group_classified_clauses(classified)
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual([g["detected_until"] for g in grouped], ["", "2027-01-10"])
+
+    def test_handle_expiring_item_until_and_interactive_choices(self) -> None:
+        today = date(2026, 12, 26)
+        base_item = {
+            "text": "Conference in Berlin until Jan 15",
+            "primary_tag": "travel",
+            "group": "personal",
+            "group_conf": 0.9,
+            "folder": "travel",
+            "tags": [{"tag": "travel", "score": 0.9}],
+            "is_expiring": True,
+            "exp_score": 0.85,
+            "detected_until": "2027-01-15",
+            "detected_until_phrase": "until Jan 15",
+        }
+
+        # Non-interactive (--yes) with detected until date sets delete_after
+        res_auto = ainote_mod.handle_expiring_item(
+            dict(base_item), {"yes": True, "dry_run": False, "delete_after": None}, "http://127.0.0.1:1", "m", today
+        )
+        self.assertEqual(res_auto["delete_after"], "2027-01-15")
+        self.assertEqual(res_auto["expires"], "")
+
+        # Interactive [d] keeps note as review-only (no delete_after)
+        with (
+            mock.patch("sys.stdin.isatty", return_value=True),
+            mock.patch("sys.stdout.isatty", return_value=True),
+            mock.patch("builtins.input", return_value="d"),
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            res_keep = ainote_mod.handle_expiring_item(
+                dict(base_item), {"yes": False, "dry_run": False, "delete_after": None}, "http://127.0.0.1:1", "m", today
+            )
+        self.assertEqual(res_keep["delete_after"], "")
+        self.assertEqual(res_keep["expires"], "2027-01-15")
+
+        # Interactive [a] on expiring fact without detected date prompts for custom date
+        age_item = dict(base_item, text="Currently staying at hotel", detected_until="", detected_until_phrase="")
+        with (
+            mock.patch("sys.stdin.isatty", return_value=True),
+            mock.patch("sys.stdout.isatty", return_value=True),
+            mock.patch("builtins.input", side_effect=["a", "5d"]),
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            res_custom = ainote_mod.handle_expiring_item(
+                age_item, {"yes": False, "dry_run": False, "delete_after": None}, "http://127.0.0.1:1", "m", today
+            )
+        self.assertEqual(res_custom["delete_after"], "2026-12-31")
+
+    def test_ainote_main_until_list_prune_and_manual_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            db_path = os.path.join(tmp, "index.sqlite")
+            os.makedirs(os.path.join(vault, "travel"))
+            os.makedirs(os.path.join(vault, "personal"))
+
+            # Permanent travel note that must NOT be overwritten by a temporary travel note
+            perm_abs = os.path.join(vault, "travel", "Berlin Travel.md")
+            with open(perm_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Berlin Travel\ngroup: personal\ntags: [travel]\n---\n\nFavorite cafes in Berlin.\n")
+
+            yesterday = (date.today() - timedelta(days=1)).isoformat()
+            future = (date.today() + timedelta(days=10)).isoformat()
+
+            # Pre-existing due auto-delete note + review-only expired note
+            due_abs = os.path.join(vault, "travel", "Old Event.md")
+            with open(due_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Old Event\ngroup: personal\ntags: [travel]\ndelete_after: {yesterday}\n---\n\nDone.\n")
+            review_abs = os.path.join(vault, "personal", "Old Price.md")
+            with open(review_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Old Price\ngroup: personal\ntags: [profile]\nexpires: {yesterday}\n---\n\nCost $10.\n")
+
+            fake_cls = {
+                "text": f"At Berlin conference until {future}",
+                "primary_tag": "travel",
+                "group": "personal",
+                "group_conf": 0.9,
+                "folder": "travel",
+                "tags": [{"tag": "travel", "score": 0.9}],
+                "is_expiring": True,
+                "exp_score": 0.85,
+                "selected_groups": ["personal"],
+                "raw_scores": {"travel": 0.9},
+            }
+
+            with mock.patch.object(ainote_mod.local_ai_kb, "CACHE_DB", db_path):
+                # 1. --prune --dry-run previews without deleting
+                out_dry = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ainote", "--prune", "--dry-run", "-d", vault]),
+                    mock.patch("sys.stdout", out_dry),
+                ):
+                    ainote_mod.main()
+                self.assertIn("Would delete: travel/Old Event.md", out_dry.getvalue())
+                self.assertTrue(os.path.exists(due_abs))
+
+                # 2. --check-expiry --fast --dry-run flags DELETE DUE without deleting
+                out_chk = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ainote", "--check-expiry", "--fast", "--dry-run", "-d", vault]),
+                    mock.patch("sys.stdout", out_chk),
+                ):
+                    ainote_mod.main()
+                self.assertIn("[DELETE DUE", out_chk.getvalue())
+                self.assertIn("[EXPIRED", out_chk.getvalue())
+                self.assertTrue(os.path.exists(due_abs))
+
+                # 3. Capturing a temporary note lazily prunes Old Event.md, creates standalone note (doesn't touch Berlin Travel.md)
+                out_cap = io.StringIO()
+                err_cap = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ainote", "--yes", "-d", vault, f"At Berlin conference until {future}"]),
+                    mock.patch("sys.stdout", out_cap),
+                    mock.patch("sys.stderr", err_cap),
+                    mock.patch.object(ainote_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:1", [])),
+                    mock.patch.object(ainote_mod.local_ai_kb, "pick_decision_model", return_value=("laya", None)),
+                    mock.patch.object(
+                        ainote_mod.local_ai_kb,
+                        "load_tag_taxonomy",
+                        return_value=({"personal": "p"}, {"travel": "t"}, {"travel": "personal"}, "h"),
+                    ),
+                    mock.patch.object(ainote_mod, "classify_clause_laya", return_value=fake_cls),
+                ):
+                    ainote_mod.main()
+
+                self.assertFalse(os.path.exists(due_abs))
+                self.assertIn("auto-deleted 1 expired note", err_cap.getvalue())
+                self.assertTrue(os.path.exists(review_abs))
+                # Permanent note stayed intact (no delete_after stamped onto it!)
+                with open(perm_abs, "r", encoding="utf-8") as f:
+                    perm_raw = f.read()
+                self.assertNotIn("delete_after", perm_raw)
+                self.assertIn("Auto-delete after:", out_cap.getvalue())
+
+                # 4. --list shows delete_after on the new note
+                out_list = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ainote", "--list", "-d", vault]),
+                    mock.patch("sys.stdout", out_list),
+                ):
+                    ainote_mod.main()
+                self.assertIn(f"delete_after: {future}", out_list.getvalue())
+
+                # 5. --delete removes the created note and cleans backlinks from Berlin Travel.md
+                out_del = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ainote", "--delete", "At Berlin Conference Until " + future, "--yes", "-d", vault]),
+                    mock.patch("sys.stdout", out_del),
+                ):
+                    ainote_mod.main()
+                self.assertIn("Deleted:", out_del.getvalue())
+                with open(perm_abs, "r", encoding="utf-8") as f:
+                    self.assertNotIn("At Berlin Conference", f.read())
+
+    def test_conflict_whole_note_delete_and_empty_body_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            db_path = os.path.join(tmp, "index.sqlite")
+            os.makedirs(os.path.join(vault, "travel"))
+            trip_abs = os.path.join(vault, "travel", "Tokyo Trip.md")
+            with open(trip_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Tokyo Trip\ngroup: personal\ntags: [travel]\n---\n\n# Tokyo Trip\n\nGoing to Tokyo next week.\n")
+
+            fake_cls = {
+                "text": "Tokyo trip is cancelled",
+                "primary_tag": "travel",
+                "group": "personal",
+                "group_conf": 0.9,
+                "folder": "travel",
+                "tags": [{"tag": "travel", "score": 0.9}],
+                "is_expiring": False,
+                "exp_score": 0.1,
+                "selected_groups": ["personal"],
+                "raw_scores": {"travel": 0.9},
+            }
+            fake_conflict = {
+                "kind": "remove",
+                "confidence": 0.92,
+                "scores": {"contradicts": 0.2, "removes": 0.92, "belongs": 0.8},
+                "note": {
+                    "rel_path": "travel/Tokyo Trip.md",
+                    "abs_path": trip_abs,
+                    "stem": "Tokyo Trip",
+                    "title": "Tokyo Trip",
+                    "tags": ["travel"],
+                },
+                "matched_lines": [(2, 2, "Going to Tokyo next week.")],
+            }
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(ainote_mod.local_ai_kb, "CACHE_DB", db_path),
+                mock.patch("sys.argv", ["ainote", "-d", vault, "Tokyo trip is cancelled"]),
+                mock.patch("sys.stdout", out),
+                mock.patch("sys.stderr", new_callable=io.StringIO),
+                mock.patch("sys.stdin.isatty", return_value=True),
+                mock.patch("sys.stdout.isatty", return_value=True),
+                mock.patch("builtins.input", return_value="x"),
+                mock.patch.object(ainote_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:1", [])),
+                mock.patch.object(ainote_mod.local_ai_kb, "pick_decision_model", return_value=("laya", None)),
+                mock.patch.object(
+                    ainote_mod.local_ai_kb,
+                    "load_tag_taxonomy",
+                    return_value=({"personal": "p"}, {"travel": "t"}, {"travel": "personal"}, "h"),
+                ),
+                mock.patch.object(ainote_mod, "classify_clause_laya", return_value=fake_cls),
+                mock.patch.object(ainote_mod, "check_conflict_laya", return_value=fake_conflict),
+            ):
+                ainote_mod.main()
+            self.assertFalse(os.path.exists(trip_abs))
+            self.assertIn("Deleted: travel/Tokyo Trip.md", out.getvalue())
+
+            # Now test deleting the last body line -> interactive prompt deletes file
+            with open(trip_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Tokyo Trip\ngroup: personal\ntags: [travel]\n---\n\n# Tokyo Trip\n\nGoing to Tokyo next week.\n")
+            out2 = io.StringIO()
+            with (
+                mock.patch.object(ainote_mod.local_ai_kb, "CACHE_DB", db_path),
+                mock.patch("sys.argv", ["ainote", "-d", vault, "Tokyo trip is cancelled"]),
+                mock.patch("sys.stdout", out2),
+                mock.patch("sys.stderr", new_callable=io.StringIO),
+                mock.patch("sys.stdin.isatty", return_value=True),
+                mock.patch("sys.stdout.isatty", return_value=True),
+                mock.patch("builtins.input", side_effect=["d", "y"]),
+                mock.patch.object(ainote_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:1", [])),
+                mock.patch.object(ainote_mod.local_ai_kb, "pick_decision_model", return_value=("laya", None)),
+                mock.patch.object(
+                    ainote_mod.local_ai_kb,
+                    "load_tag_taxonomy",
+                    return_value=({"personal": "p"}, {"travel": "t"}, {"travel": "personal"}, "h"),
+                ),
+                mock.patch.object(ainote_mod, "classify_clause_laya", return_value=fake_cls),
+                mock.patch.object(ainote_mod, "check_conflict_laya", return_value=fake_conflict),
+            ):
+                ainote_mod.main()
+            self.assertFalse(os.path.exists(trip_abs))
+            self.assertIn("Deleted: travel/Tokyo Trip.md", out2.getvalue())
+
+    def test_events_mode_quiet_pruning_and_lookahead(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            os.makedirs(os.path.join(vault, "travel"))
+            os.makedirs(os.path.join(vault, "personal"))
+            ref = date(2026, 12, 26)
+
+            due_abs = os.path.join(vault, "travel", "Past Conf.md")
+            today_abs = os.path.join(vault, "travel", "Today Trip.md")
+            soon_abs = os.path.join(vault, "travel", "Soon Trip.md")
+            far_abs = os.path.join(vault, "travel", "Far Trip.md")
+            exp_abs = os.path.join(vault, "personal", "Old Fact.md")
+
+            with open(due_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Past Conf\ndelete_after: 2026-12-25\n---\n\nOver.\n")
+            with open(today_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Today Trip\ndelete_after: 2026-12-26\nsummary: Ends today\n---\n\nEnds today.\n")
+            with open(soon_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Soon Trip\ndelete_after: 2026-12-29\nsummary: Ends in 3d\n---\n\nEnds in 3d.\n")
+            with open(far_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Far Trip\ndelete_after: 2027-02-10\nsummary: Far away\n---\n\nFar away.\n")
+            with open(exp_abs, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Old Fact\nexpires: 2026-12-20\nexpiry_reason: Check age\n---\n\nAge.\n")
+
+            # --no-prune reports DELETE DUE without deleting
+            opts_np = ainote_mod.parse_args(["--events", "--no-prune", "--days", "7", "-d", vault])
+            out_np = io.StringIO()
+            with mock.patch("sys.stdout", out_np):
+                ainote_mod.run_events_mode(opts_np, today=ref)
+            txt_np = out_np.getvalue()
+            self.assertIn("[DELETE DUE 2026-12-25] travel/Past Conf.md", txt_np)
+            self.assertIn("[EVENT TODAY 2026-12-26] travel/Today Trip.md", txt_np)
+            self.assertIn("[EVENT in 3d 2026-12-29] travel/Soon Trip.md", txt_np)
+            self.assertIn("[EXPIRED 2026-12-20] personal/Old Fact.md", txt_np)
+            self.assertNotIn("Far Trip.md", txt_np)
+            self.assertTrue(os.path.exists(due_abs))
+
+            # Normal --events prunes Past Conf.md and keeps Today/Soon/Old Fact
+            opts_ev = ainote_mod.parse_args(["--events", "--days", "7", "-d", vault])
+            out_ev = io.StringIO()
+            with mock.patch("sys.stdout", out_ev):
+                ainote_mod.run_events_mode(opts_ev, today=ref)
+            self.assertIn("[PRUNED 2026-12-25] travel/Past Conf.md", out_ev.getvalue())
+            self.assertFalse(os.path.exists(due_abs))
+            self.assertTrue(os.path.exists(today_abs))
+            self.assertTrue(os.path.exists(exp_abs))
+
+            # Quiet mode produces zero output when vault is empty or missing
+            empty_vault = os.path.join(tmp, "empty_vault")
+            os.makedirs(empty_vault)
+            out_q1 = io.StringIO()
+            with mock.patch("sys.stdout", out_q1):
+                ainote_mod.run_events_mode(
+                    ainote_mod.parse_args(["--events", "--quiet", "-d", empty_vault]),
+                    today=ref,
+                )
+            self.assertEqual(out_q1.getvalue(), "")
+
+            out_q2 = io.StringIO()
+            with mock.patch("sys.stdout", out_q2):
+                ainote_mod.run_events_mode(
+                    ainote_mod.parse_args(["--events", "--quiet", "-d", os.path.join(tmp, "missing")]),
+                    today=ref,
+                )
+            self.assertEqual(out_q2.getvalue(), "")
+
+    def test_shell_init_and_install_uninstall_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            xdg_cfg = os.path.join(tmp, "xdg_cfg")
+            zdot = os.path.join(tmp, "zdot")
+            os.makedirs(zdot)
+            env_patch = {"HOME": tmp, "XDG_CONFIG_HOME": xdg_cfg, "ZDOTDIR": zdot, "SHELL": "/usr/bin/fish"}
+
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                # Auto-detect fish via $SHELL in --shell-init
+                out_fish = io.StringIO()
+                with mock.patch("sys.argv", ["ainote", "--shell-init", "--days", "7"]), mock.patch("sys.stdout", out_fish):
+                    ainote_mod.main()
+                self.assertIn("status is-interactive", out_fish.getvalue())
+                self.assertIn("ainote --events --quiet --days 7", out_fish.getvalue())
+
+                # Fish install + uninstall creates and removes conf.d/ainote-events.fish
+                fish_file = os.path.join(xdg_cfg, "fish", "conf.d", "ainote-events.fish")
+                with mock.patch("sys.argv", ["ainote", "--install-hook", "fish", "--dry-run"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                self.assertFalse(os.path.exists(fish_file))
+
+                with mock.patch("sys.argv", ["ainote", "--install-hook", "fish"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                self.assertTrue(os.path.isfile(fish_file))
+                with open(fish_file, "r", encoding="utf-8") as f:
+                    self.assertIn("ainote --events --quiet", f.read())
+
+                with mock.patch("sys.argv", ["ainote", "--uninstall-hook", "fish"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                self.assertFalse(os.path.exists(fish_file))
+
+                # Bash install is idempotent, updates in place, and uninstall preserves existing .bashrc
+                bashrc = os.path.join(tmp, ".bashrc")
+                with open(bashrc, "w", encoding="utf-8") as f:
+                    f.write("export PATH=\"$HOME/.local/bin:$PATH\"\n")
+
+                with mock.patch("sys.argv", ["ainote", "--install-hook", "bash"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                with mock.patch("sys.argv", ["ainote", "--install-hook", "bash", "--days", "5"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                with open(bashrc, "r", encoding="utf-8") as f:
+                    bash_txt = f.read()
+                self.assertEqual(bash_txt.count(ainote_mod.SHELL_HOOK_START), 1)
+                self.assertIn("ainote --events --quiet --days 5", bash_txt)
+                self.assertIn('export PATH="$HOME/.local/bin:$PATH"', bash_txt)
+
+                with mock.patch("sys.argv", ["ainote", "--uninstall-hook", "bash"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                with open(bashrc, "r", encoding="utf-8") as f:
+                    bash_after = f.read()
+                self.assertNotIn(ainote_mod.SHELL_HOOK_START, bash_after)
+                self.assertIn('export PATH="$HOME/.local/bin:$PATH"', bash_after)
+
+                # Zsh respects ZDOTDIR
+                zshrc = os.path.join(zdot, ".zshrc")
+                with mock.patch("sys.argv", ["ainote", "--install-hook", "zsh"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                with open(zshrc, "r", encoding="utf-8") as f:
+                    zsh_txt = f.read()
+                self.assertIn("[[ -o interactive ]]", zsh_txt)
+                self.assertIn("ainote --events --quiet", zsh_txt)
+
+                with mock.patch("sys.argv", ["ainote", "--uninstall-hook", "zsh"]), mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.main()
+                with open(zshrc, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "")
+
+                # Unsupported shell exits 2
+                with mock.patch("sys.argv", ["ainote", "--shell-init", "csh"]), mock.patch("sys.stderr", io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        ainote_mod.main()
+                    self.assertEqual(cm.exception.code, 2)
+
+    def test_ainote_resources_frontmatter_sqlite_and_ai_tag_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            db_path = os.path.join(tmp, "index.sqlite")
+            os.makedirs(vault)
+
+            fake_cls = {
+                "text": "Taking an advanced Rust course on weekends",
+                "primary_tag": "learning",
+                "group": "learning",
+                "group_conf": 0.91,
+                "folder": "learning",
+                "tags": [
+                    {"tag": "learning", "score": 0.91},
+                    {"tag": "code", "score": 0.78},
+                    {"tag": "career", "score": 0.52},
+                ],
+                "uses_resources": [
+                    {"resource": "time", "score": 0.89},
+                    {"resource": "focus", "score": 0.74},
+                ],
+                "grows_resources": [
+                    {"resource": "skills", "score": 0.93},
+                    {"resource": "knowledge", "score": 0.84},
+                ],
+                "is_expiring": False,
+                "exp_score": 0.1,
+                "selected_groups": ["learning", "work"],
+                "raw_scores": {"learning": 0.91, "code": 0.78, "career": 0.52},
+            }
+
+            out = io.StringIO()
+            with (
+                mock.patch.object(ainote_mod.local_ai_kb, "CACHE_DB", db_path),
+                mock.patch.object(ai_mod.local_ai_kb, "CACHE_DB", db_path),
+                mock.patch(
+                    "sys.argv",
+                    [
+                        "ainote",
+                        "--yes",
+                        "-d",
+                        vault,
+                        "--uses",
+                        "money",
+                        "--grows",
+                        "career",
+                        "Taking an advanced Rust course on weekends",
+                    ],
+                ),
+                mock.patch("sys.stdout", out),
+                mock.patch.object(ainote_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:1", [])),
+                mock.patch.object(ainote_mod.local_ai_kb, "pick_decision_model", return_value=("laya", None)),
+                mock.patch.object(
+                    ainote_mod.local_ai_kb,
+                    "load_tag_taxonomy",
+                    return_value=({"learning": "l", "work": "w"}, {"learning": "l", "code": "c", "career": "k"}, {"learning": "learning", "code": "work", "career": "work"}, "h"),
+                ),
+                mock.patch.object(ainote_mod, "classify_clause_laya", return_value=fake_cls),
+            ):
+                ainote_mod.main()
+
+                note_files = []
+                for root, _, files in os.walk(vault):
+                    for fn in files:
+                        if fn.endswith(".md"):
+                            note_files.append(os.path.join(root, fn))
+                self.assertEqual(len(note_files), 1)
+                with open(note_files[0], "r", encoding="utf-8") as f:
+                    raw_note = f.read()
+
+                meta, _ = ainote_mod.local_ai_kb.parse_frontmatter(raw_note)
+                self.assertEqual(meta["uses_resources"], ["time", "focus", "money"])
+                self.assertEqual(meta["grows_resources"], ["skills", "knowledge", "career"])
+                fm_tags = ainote_mod.local_ai_kb.extract_frontmatter_tags(raw_note)
+                for expected_t in ("learning", "code", "career", "uses:time", "uses:focus", "uses:money", "grows:skills", "grows:knowledge", "grows:career"):
+                    self.assertIn(expected_t, fm_tags)
+
+                # SQLite stores prefixed resource tags too
+                conn = ainote_mod.local_ai_kb.open_index_db(readonly=True)
+                row = conn.execute("SELECT tags_json FROM file_tags WHERE path = ?", (note_files[0],)).fetchone()
+                conn.close()
+                self.assertIsNotNone(row)
+                stored_tags = {t["tag"] for t in json.loads(row[0])}
+                self.assertIn("uses:time", stored_tags)
+                self.assertIn("grows:skills", stored_tags)
+
+                # ai --tag recognizes uses:X and grows:Y
+                parsed_ai = ai_mod.parse_args(["--tag", "uses:money", "what", "costs", "money?"])
+                self.assertEqual(parsed_ai["tags"], ["uses:money"])
+                parsed_ai_csv = ai_mod.parse_args(["--tag", "uses:time,grows:skills", "what", "projects?"])
+                self.assertEqual(parsed_ai_csv["tags"], ["uses:time", "grows:skills"])
+
+    def test_diary_mode_create_append_and_interactive_prompts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            db_path = os.path.join(tmp, "index.sqlite")
+            os.makedirs(vault)
+            ref = date(2026, 12, 26)
+
+            fake_cls = {
+                "text": "Built diary helper and went for a run.",
+                "primary_tag": "code",
+                "group": "work",
+                "group_conf": 0.88,
+                "folder": "work",
+                "tags": [{"tag": "code", "score": 0.88}],
+                "uses_resources": [{"resource": "time", "score": 0.85}, {"resource": "energy", "score": 0.72}],
+                "grows_resources": [{"resource": "skills", "score": 0.90}, {"resource": "health", "score": 0.82}],
+                "is_expiring": False,
+                "exp_score": 0.1,
+                "selected_groups": ["work"],
+                "raw_scores": {"code": 0.88},
+            }
+
+            with (
+                mock.patch.object(ainote_mod.local_ai_kb, "CACHE_DB", db_path),
+                mock.patch.object(ainote_mod.local_ai_kb, "ensure_server", return_value=("http://127.0.0.1:1", [])),
+                mock.patch.object(ainote_mod.local_ai_kb, "pick_decision_model", return_value=("laya", None)),
+                mock.patch.object(
+                    ainote_mod.local_ai_kb,
+                    "load_tag_taxonomy",
+                    return_value=({"work": "w"}, {"code": "c"}, {"code": "work"}, "h"),
+                ),
+                mock.patch.object(ainote_mod, "classify_clause_laya", return_value=fake_cls),
+            ):
+                opts1 = ainote_mod.parse_args(["--diary", "-d", vault, "Built diary helper and went for a run."])
+                out1 = io.StringIO()
+                with mock.patch("sys.stdout", out1):
+                    ainote_mod.run_diary_mode(opts1, today=ref)
+
+                diary_abs = os.path.join(vault, "diary", "2026-12-26.md")
+                self.assertTrue(os.path.isfile(diary_abs))
+                self.assertTrue(ainote_mod.has_diary_entry_today(vault, today=ref))
+                with open(diary_abs, "r", encoding="utf-8") as f:
+                    raw1 = f.read()
+                meta1, _ = ainote_mod.local_ai_kb.parse_frontmatter(raw1)
+                self.assertIn("diary", ainote_mod.local_ai_kb.extract_frontmatter_tags(raw1))
+                self.assertEqual(meta1["uses_resources"], ["time", "energy"])
+                self.assertEqual(meta1["grows_resources"], ["skills", "health"])
+
+                # Second diary entry appends under ### HH:MM and merges extra resources
+                opts2 = ainote_mod.parse_args(["--diary", "-d", vault, "--uses", "money", "Evening coffee with Alex."])
+                out2 = io.StringIO()
+                with mock.patch("sys.stdout", out2):
+                    ainote_mod.run_diary_mode(opts2, today=ref)
+                with open(diary_abs, "r", encoding="utf-8") as f:
+                    raw2 = f.read()
+                self.assertIn("Evening coffee with Alex.", raw2)
+                meta2, _ = ainote_mod.local_ai_kb.parse_frontmatter(raw2)
+                self.assertIn("money", meta2["uses_resources"])
+
+            # Interactive prompt helper formats non-empty lines and skips empty ones
+            with (
+                mock.patch("builtins.input", side_effect=["Shipped v2", "", "Learned Rust", ""]),
+                mock.patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                prompted = ainote_mod.prompt_diary_entry(ref)
+            self.assertIn("- **Thoughts:** Shipped v2", prompted)
+            self.assertIn("- **Resources Grown:** Learned Rust", prompted)
+            self.assertNotIn("Follow-ups", prompted)
+
+    def test_diary_notify_timer_and_review_nudges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            state_file = os.path.join(tmp, "ainote_state.json")
+            xdg_cfg = os.path.join(tmp, "xdg_cfg")
+            os.makedirs(os.path.join(vault, "notes"))
+            ref = date(2026, 12, 26)
+
+            for idx in range(5):
+                with open(os.path.join(vault, "notes", f"Note {idx}.md"), "w", encoding="utf-8") as f:
+                    f.write(f"---\ntitle: Note {idx}\ntags: [notes]\n---\n\nBody {idx}.\n")
+
+            env_patch = {"AINOTE_STATE_FILE": state_file, "XDG_CONFIG_HOME": xdg_cfg, "HOME": tmp}
+            daytime = datetime(2026, 12, 26, 14, 0)
+            evening = datetime(2026, 12, 26, 20, 30)
+            late = datetime(2026, 12, 26, 21, 35)
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                # Before default 20:00: no [DIARY] nudge and no desktop notification
+                out_day = io.StringIO()
+                with mock.patch("sys.stdout", out_day):
+                    ainote_mod.run_events_mode(ainote_mod.parse_args(["--events", "-d", vault]), today=ref, now=daytime)
+                self.assertNotIn("[DIARY]", out_day.getvalue())
+                self.assertIn("[REVIEW DUE]", out_day.getvalue())
+                with mock.patch.object(ainote_mod, "send_desktop_notification", return_value="notify-send") as m_day:
+                    self.assertFalse(
+                        ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "-d", vault]), today=ref, now=daytime)
+                    )
+                self.assertEqual(m_day.call_count, 0)
+
+                # After 20:00: --events --quiet asks ONCE per day, then stays quiet on second open
+                out_q1 = io.StringIO()
+                with mock.patch("sys.stdout", out_q1):
+                    ainote_mod.run_events_mode(
+                        ainote_mod.parse_args(["--events", "--quiet", "--no-review-nudge", "-d", vault]),
+                        today=ref,
+                        now=evening,
+                    )
+                self.assertIn("[DIARY]", out_q1.getvalue())
+                out_q2 = io.StringIO()
+                with mock.patch("sys.stdout", out_q2):
+                    ainote_mod.run_events_mode(
+                        ainote_mod.parse_args(["--events", "--quiet", "--no-review-nudge", "-d", vault]),
+                        today=ref,
+                        now=evening,
+                    )
+                self.assertEqual(out_q2.getvalue(), "")
+
+                # --diary-config 21:30 moves threshold; --diary-config off disables completely
+                with mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.run_diary_config_mode(ainote_mod.parse_args(["--diary-config", "21:30"]))
+                out_2030 = io.StringIO()
+                with mock.patch("sys.stdout", out_2030):
+                    ainote_mod.run_events_mode(ainote_mod.parse_args(["--events", "-d", vault]), today=ref, now=evening)
+                self.assertNotIn("[DIARY]", out_2030.getvalue())
+                out_2135 = io.StringIO()
+                with mock.patch("sys.stdout", out_2135):
+                    ainote_mod.run_events_mode(ainote_mod.parse_args(["--events", "-d", vault]), today=ref, now=late)
+                self.assertIn("[DIARY]", out_2135.getvalue())
+
+                with mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.run_diary_config_mode(ainote_mod.parse_args(["--diary-config", "off"]))
+                out_off = io.StringIO()
+                with mock.patch("sys.stdout", out_off):
+                    ainote_mod.run_events_mode(ainote_mod.parse_args(["--events", "-d", vault]), today=ref, now=late)
+                self.assertNotIn("[DIARY]", out_off.getvalue())
+                with mock.patch.object(ainote_mod, "send_desktop_notification", return_value="notify-send") as m_off:
+                    self.assertFalse(
+                        ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "-d", vault]), today=ref, now=late)
+                    )
+                self.assertEqual(m_off.call_count, 0)
+
+                # Re-enable with default/saved time
+                with mock.patch("sys.stdout", io.StringIO()):
+                    ainote_mod.run_diary_config_mode(ainote_mod.parse_args(["--diary-config", "20:00"]))
+
+                # --notify-diary notifies once after 20:00, then deduplicates same day unless --force
+                with mock.patch.object(ainote_mod, "send_desktop_notification", return_value="notify-send") as m_notif:
+                    sent1 = ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "-d", vault]), today=ref, now=evening)
+                    sent2 = ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "-d", vault]), today=ref, now=evening)
+                    sent3 = ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "--force", "-d", vault]), today=ref, now=daytime)
+                self.assertTrue(sent1)
+                self.assertFalse(sent2)
+                self.assertTrue(sent3)
+                self.assertEqual(m_notif.call_count, 2)
+
+                # Once today's diary exists, --notify-diary skips and --events drops [DIARY]
+                os.makedirs(os.path.join(vault, "diary"), exist_ok=True)
+                with open(os.path.join(vault, "diary", "2026-12-26.md"), "w", encoding="utf-8") as f:
+                    f.write("---\ntitle: Diary 2026-12-26\n---\n\nGood day.\n")
+                with mock.patch.object(ainote_mod, "send_desktop_notification", return_value="notify-send") as m_notif2:
+                    self.assertFalse(ainote_mod.run_notify_diary_mode(ainote_mod.parse_args(["--notify-diary", "-d", vault]), today=ref, now=evening))
+                self.assertEqual(m_notif2.call_count, 0)
+
+                # --review --print-prompt outputs structured gardening brief
+                out_pr = io.StringIO()
+                with mock.patch("sys.stdout", out_pr):
+                    ainote_mod.run_review_mode(ainote_mod.parse_args(["--review", "--print-prompt", "-d", vault]), today=ref)
+                self.assertIn("Current vault inventory:", out_pr.getvalue())
+                self.assertIn("notes/Note 0.md", out_pr.getvalue())
+                self.assertIn("ainote --delete", out_pr.getvalue())
+
+                # --review --agent agy invokes agy and records last_review_date, clearing [REVIEW DUE]
+                fake_run = mock.Mock(returncode=0)
+                with (
+                    mock.patch.object(ainote_mod.shutil, "which", side_effect=lambda name: "/usr/local/bin/agy" if name == "agy" else None),
+                    mock.patch.object(ainote_mod.subprocess, "run", return_value=fake_run) as m_run,
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                ):
+                    ainote_mod.run_review_mode(ainote_mod.parse_args(["--review", "--agent", "agy", "-d", vault]), today=ref)
+                launched_cmd = m_run.call_args[0][0]
+                self.assertEqual(launched_cmd[:4], ["/usr/local/bin/agy", "--add-dir", vault, "--prompt-interactive"])
+
+                out_ev2 = io.StringIO()
+                with mock.patch("sys.stdout", out_ev2):
+                    ainote_mod.run_events_mode(ainote_mod.parse_args(["--events", "--quiet", "-d", vault]), today=ref)
+                self.assertEqual(out_ev2.getvalue(), "")
+
+                # --install-diary-timer / --uninstall-diary-timer write and remove systemd units
+                with (
+                    mock.patch.object(ainote_mod.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("systemctl", "ainote") else None),
+                    mock.patch.object(ainote_mod.subprocess, "run", return_value=mock.Mock(returncode=0)),
+                    mock.patch("sys.stdout", new_callable=io.StringIO),
+                ):
+                    ainote_mod.run_install_diary_timer_mode(ainote_mod.parse_args(["--install-diary-timer", "19:30"]))
+                    timer_path = os.path.join(xdg_cfg, "systemd", "user", "ainote-diary.timer")
+                    service_path = os.path.join(xdg_cfg, "systemd", "user", "ainote-diary.service")
+                    self.assertTrue(os.path.isfile(timer_path))
+                    self.assertTrue(os.path.isfile(service_path))
+                    with open(timer_path, "r", encoding="utf-8") as f:
+                        self.assertIn("OnCalendar=*-*-* 19:30:00", f.read())
+
+                    ainote_mod.run_uninstall_diary_timer_mode(ainote_mod.parse_args(["--uninstall-diary-timer"]))
+                    self.assertFalse(os.path.exists(timer_path))
+                    self.assertFalse(os.path.exists(service_path))
+
+                # Invalid timer HH:MM exits 2
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    with self.assertRaises(SystemExit) as cm:
+                        ainote_mod.parse_args(["--install-diary-timer", "25:00"])
+                    self.assertEqual(cm.exception.code, 2)
+
+    def test_learn_quiz_parser_stripper_and_mcq_grading(self) -> None:
+        lesson_md = (
+            "---\n"
+            "title: Rust Ownership\n"
+            "---\n\n"
+            "# Rust Ownership\n\n"
+            "Each value in Rust has a single owner.\n\n"
+            "## Quiz\n\n"
+            "1. How many owners can a value have at one time?\n"
+            "   - [ ] Unlimited\n"
+            "   - [x] Exactly one\n"
+            "   - [ ] Two\n"
+            "   > Explanation: Ownership enforces a single owner.\n\n"
+            "2. What keyword makes a binding mutable?\n"
+            "   > Answer: mut\n"
+            "   > Explanation: Use `let mut x = 1;`.\n\n"
+            "## Further Reading\n"
+            "The Rust Book chapter 4.\n"
+        )
+        stripped = ainote_mod.strip_quiz_section(lesson_md)
+        self.assertIn("Each value in Rust has a single owner.", stripped)
+        self.assertNotIn("Exactly one", stripped)
+        self.assertNotIn("## Quiz", stripped)
+        self.assertIn("## Further Reading", stripped)
+
+        qs = ainote_mod.parse_lesson_quiz(lesson_md)
+        self.assertEqual(len(qs), 2)
+        self.assertEqual(qs[0]["type"], "mcq")
+        self.assertEqual(qs[0]["correct_indices"], [1])
+        self.assertEqual(qs[1]["type"], "short")
+        self.assertEqual(qs[1]["answer"], "mut")
+
+        self.assertTrue(ainote_mod.grade_mcq_input("b", 3, [1]))
+        self.assertTrue(ainote_mod.grade_mcq_input("2", 3, [1]))
+        self.assertFalse(ainote_mod.grade_mcq_input("a", 3, [1]))
+        self.assertTrue(ainote_mod.grade_mcq_input("a, c", 3, [0, 2]))
+        self.assertTrue(ainote_mod.grade_mcq_input("1,3", 3, [0, 2]))
+
+        rendered = ainote_mod.render_quiz_markdown(qs)
+        self.assertEqual(len(ainote_mod.parse_lesson_quiz(rendered)), 2)
+
+    def test_learn_mode_gating_progression_viewer_and_events_nudge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            learn_dir = os.path.join(vault, "learn")
+            state_file = os.path.join(tmp, "ainote_state.json")
+            os.makedirs(learn_dir)
+            ref = date(2026, 12, 26)
+
+            l1 = os.path.join(learn_dir, "01-ownership.md")
+            l2 = os.path.join(learn_dir, "02-borrowing.md")
+            l10 = os.path.join(learn_dir, "10-lifetimes.pdf")
+
+            with open(l1, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Ownership\n\nSingle owner rule.\n\n## Quiz\n"
+                    "1. Owners per value?\n   - [x] One\n   - [ ] Many\n"
+                    "2. Keyword for mutable?\n   > Answer: mut\n"
+                )
+            with open(l2, "w", encoding="utf-8") as f:
+                f.write("# Borrowing\n\nReferences borrow values without taking ownership.\n")
+            with open(l10, "wb") as f:
+                f.write(b"%PDF-1.7\n")
+
+            # Natural sort puts 01, 02 before 10
+            lessons = ainote_mod.scan_learn_lessons(learn_dir, vault_dir=vault)
+            self.assertEqual([ls["rel_path"] for ls in lessons], ["01-ownership.md", "02-borrowing.md", "10-lifetimes.pdf"])
+
+            with mock.patch.dict(os.environ, {"AINOTE_STATE_FILE": state_file}, clear=False):
+                # --learn --list shows NEXT and LOCKED
+                out_list = io.StringIO()
+                with mock.patch("sys.stdout", out_list):
+                    ainote_mod.run_learn_mode(ainote_mod.parse_args(["--learn", "--list", "-d", vault]), today=ref)
+                self.assertIn("[NEXT]", out_list.getvalue())
+                self.assertIn("[LOCKED]", out_list.getvalue())
+
+                # Jumping ahead to locked lesson 2 exits 1
+                err_lock = io.StringIO()
+                with mock.patch("sys.stderr", err_lock):
+                    with self.assertRaises(SystemExit) as cm:
+                        ainote_mod.run_learn_mode(
+                            ainote_mod.parse_args(["--learn", "02-borrowing.md", "-d", vault]),
+                            today=ref,
+                        )
+                    self.assertEqual(cm.exception.code, 1)
+                self.assertIn("Locked:", err_lock.getvalue())
+
+                # Failing quiz on lesson 1 keeps lesson 2 locked
+                with (
+                    mock.patch.object(ainote_mod, "open_lesson_in_viewer", return_value="glow"),
+                    mock.patch("builtins.input", side_effect=["y", "b", "wrong", "n", "q"]),
+                    mock.patch("sys.stdout", new_callable=io.StringIO),
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                ):
+                    ainote_mod.run_learn_mode(ainote_mod.parse_args(["--learn", "-d", vault]), today=ref)
+                self.assertEqual(ainote_mod.get_learn_progress(ainote_mod.load_ainote_state(), learn_dir), {})
+
+                # Passing quiz on lesson 1 unlocks lesson 2 and updates --events [LEARN] nudge
+                out_pass = io.StringIO()
+                with (
+                    mock.patch.object(ainote_mod, "open_lesson_in_viewer", return_value="glow"),
+                    mock.patch("builtins.input", side_effect=["y", "a", "mut", "n"]),
+                    mock.patch("sys.stdout", out_pass),
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                ):
+                    ainote_mod.run_learn_mode(ainote_mod.parse_args(["--learn", "-d", vault]), today=ref)
+                self.assertIn("PASSED: 2/2 (100%)", out_pass.getvalue())
+                self.assertIn("Unlocked next lesson: [2] 02-borrowing.md", out_pass.getvalue())
+
+                out_ev = io.StringIO()
+                with mock.patch("sys.stdout", out_ev):
+                    ainote_mod.run_events_mode(
+                        ainote_mod.parse_args(["--events", "--no-diary-nudge", "--no-review-nudge", "-d", vault]),
+                        today=ref,
+                    )
+                self.assertIn("[LEARN] Next lesson: [2] learn/02-borrowing.md (1/3 done)", out_ev.getvalue())
+
+                # Lesson 2 has no ## Quiz -> auto-generates via LLM and saves with --write
+                gen_qs = [
+                    {
+                        "type": "mcq",
+                        "prompt": "Does borrowing transfer ownership?",
+                        "options": ["Yes", "No"],
+                        "correct_indices": [1],
+                        "answer": "",
+                        "explanation": "Borrowing only lends a reference.",
+                    }
+                ]
+                with (
+                    mock.patch.object(ainote_mod, "generate_quiz_with_llm", return_value=gen_qs),
+                    mock.patch("builtins.input", side_effect=["b", "n"]),
+                    mock.patch("sys.stdout", new_callable=io.StringIO),
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                ):
+                    ainote_mod.run_learn_mode(
+                        ainote_mod.parse_args(["--learn", "--quiz-only", "--write", "-d", vault]),
+                        today=ref,
+                    )
+                with open(l2, "r", encoding="utf-8") as f:
+                    self.assertIn("## Quiz", f.read())
+
+                # Viewer dispatch: auto uses glow for .md and tdf for .pdf; --viewer tdf converts .md to pdf
+                with (
+                    mock.patch.object(ainote_mod.local_ai_kb.shutil, "which", side_effect=lambda x: f"/usr/bin/{x}" if x in ("glow", "tdf", "pandoc", "groff") else None),
+                    mock.patch.object(ainote_mod.local_ai_kb.subprocess, "run", return_value=mock.Mock(returncode=0)) as m_sub,
+                    mock.patch.object(ainote_mod.local_ai_kb, "convert_md_to_pdf", return_value=True),
+                ):
+                    self.assertEqual(ainote_mod.open_lesson_in_viewer(lessons[0], viewer="auto"), "glow")
+                    self.assertEqual(ainote_mod.open_lesson_in_viewer(lessons[2], viewer="auto"), "tdf")
+                    self.assertEqual(ainote_mod.open_lesson_in_viewer(lessons[0], viewer="tdf"), "tdf")
+                    self.assertGreaterEqual(m_sub.call_count, 3)
+
+                # --learn --reset clears progress
+                with mock.patch("sys.stdout", new_callable=io.StringIO):
+                    ainote_mod.run_learn_mode(ainote_mod.parse_args(["--learn", "--reset", "-d", vault]), today=ref)
+                self.assertEqual(ainote_mod.get_learn_progress(ainote_mod.load_ainote_state(), learn_dir), {})
+
+    def test_ailearn_topics_browser_and_id_or_topic_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            state_file = os.path.join(tmp, "ainote_state.json")
+            os.makedirs(os.path.join(vault, "learn", "rust"))
+            os.makedirs(os.path.join(vault, "learn", "systems"))
+
+            with open(os.path.join(vault, "learn", "rust", "01-ownership.md"), "w", encoding="utf-8") as f:
+                f.write("# Rust Ownership\n\nOne owner.\n\n## Quiz\n1. Owners?\n   - [x] One\n   - [ ] Many\n")
+            with open(os.path.join(vault, "learn", "rust", "02-borrowing.md"), "w", encoding="utf-8") as f:
+                f.write("# Borrowing\n\nBorrow refs.\n\n## Quiz\n1. Transfers ownership?\n   - [ ] Yes\n   - [x] No\n")
+            with open(os.path.join(vault, "learn", "systems", "01-vm.md"), "w", encoding="utf-8") as f:
+                f.write("# Virtual Memory\n\nPage tables map virtual to physical.\n\n## Quiz\n1. Maps virtual to physical?\n   - [x] Page table\n   - [ ] Stack\n")
+            with open(os.path.join(vault, "learn", "systems", "02-paging.pdf"), "wb") as f:
+                f.write(b"%PDF-1.7\n")
+
+            with mock.patch.dict(os.environ, {"AINOTE_STATE_FILE": state_file}, clear=False):
+                # Bare `ailearn` lists both topics with numbered IDs [1]-[4], per-topic [NEXT]/[LOCKED]
+                out_list = io.StringIO()
+                with mock.patch("sys.argv", ["ailearn", "-d", vault]), mock.patch("sys.stdout", out_list):
+                    ailearn_mod.main()
+                txt = out_list.getvalue()
+                self.assertIn("Topic: rust (0/2 done)", txt)
+                self.assertIn("Topic: systems (0/2 done)", txt)
+                self.assertIn("[1]", txt)
+                self.assertIn("[3]", txt)
+                self.assertIn("[4]", txt)
+
+                # Locked lesson ID 4 in systems is rejected until lesson 3 is passed
+                err_lock = io.StringIO()
+                with mock.patch("sys.argv", ["ailearn", "-d", vault, "4"]), mock.patch("sys.stderr", err_lock):
+                    with self.assertRaises(SystemExit) as cm:
+                        ailearn_mod.main()
+                    self.assertEqual(cm.exception.code, 1)
+                self.assertIn("Locked:", err_lock.getvalue())
+                self.assertIn("systems/01-vm.md", err_lock.getvalue())
+
+                # `ailearn rust` opens lesson [1], passes quiz, unlocks [2]
+                out_rust = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ailearn", "-d", vault, "rust"]),
+                    mock.patch("sys.stdout", out_rust),
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                    mock.patch.object(ailearn_mod.local_ai_kb, "open_lesson_in_viewer", return_value="glow"),
+                    mock.patch("builtins.input", side_effect=["y", "a", "n"]),
+                ):
+                    ailearn_mod.main()
+                self.assertIn("PASSED: 1/1 (100%)", out_rust.getvalue())
+                self.assertIn("Unlocked next lesson: [2] rust/02-borrowing.md", out_rust.getvalue())
+
+                # `ailearn 3 --viewer tdf` starts systems lesson [3] in tdf viewer and passes
+                out_sys = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["ailearn", "-d", vault, "--viewer", "tdf", "3"]),
+                    mock.patch("sys.stdout", out_sys),
+                    mock.patch("sys.stderr", new_callable=io.StringIO),
+                    mock.patch.object(ailearn_mod.local_ai_kb, "open_lesson_in_viewer", return_value="tdf") as m_vw,
+                    mock.patch("builtins.input", side_effect=["y", "a", "n"]),
+                ):
+                    ailearn_mod.main()
+                self.assertEqual(m_vw.call_args[1]["viewer"], "tdf")
+                self.assertIn("Unlocked next lesson: [4] systems/02-paging.pdf", out_sys.getvalue())
+
+                # Tool mode flags still route to CLI tool mode
+                is_learn_tool, _, _ = ailearn_mod._should_run_learn_mode(ailearn_mod.parse_args(["--sync"]))
+                self.assertFalse(is_learn_tool)
+                is_learn_explicit, _, _ = ailearn_mod._should_run_learn_mode(ailearn_mod.parse_args(["--tool", "rust"]))
+                self.assertFalse(is_learn_explicit)
 
 
 if __name__ == "__main__":

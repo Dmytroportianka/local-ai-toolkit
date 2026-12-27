@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Capture thoughts into Obsidian/notes using Laya decision-model tagging, atomic splitting, [[wikilinks]], and expiry detection."""
 
-from datetime import date
+from datetime import date, datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -16,10 +18,28 @@ sys.path.insert(0, os.path.expanduser("~/.local/lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import local_ai_kb
 
-TAG_THRESHOLD = 0.55
+TAG_THRESHOLD = 0.45
+SECONDARY_TAG_THRESHOLD = 0.40
+MAX_TAG_DELTA = 0.50
+MAX_TOPIC_TAGS = 6
+MIN_SECONDARY_GROUP_CONF = 0.25
+MAX_TAG_GROUPS = 4
+RESOURCE_USES_THRESHOLD = 0.50
+RESOURCE_GROWS_THRESHOLD = 0.50
+MAX_RESOURCES_PER_SIDE = 4
 EXPIRY_THRESHOLD = 0.55
 CONFLICT_THRESHOLD = 0.55
 BELONGS_THRESHOLD = 0.70
+DEFAULT_EVENTS_DAYS = 14
+DEFAULT_REVIEW_INTERVAL_DAYS = 14
+DEFAULT_DIARY_TIME = "20:00"
+REVIEW_MIN_NOTES = 5
+LEARN_PASS_THRESHOLD = 0.80
+SUPPORTED_SHELLS = ("fish", "bash", "zsh")
+SUPPORTED_REVIEW_AGENTS = ("auto", "agy", "claude", "opencode", "local")
+SUPPORTED_VIEWERS = ("auto", "glow", "tdf", "less", "cat")
+SHELL_HOOK_START = "# >>> ainote events hook >>>"
+SHELL_HOOK_END = "# <<< ainote events hook <<<"
 
 GROUP_FOLDERS: dict[str, str] = {
     "identity": "personal",
@@ -47,8 +67,9 @@ def resolve_note_folder(tag: str, group: str) -> str:
     return group or "thoughts"
 
 EXPIRING_QUESTION = (
-    "Does this statement contain a time-sensitive or expiring fact that will become outdated "
-    "or wrong later (such as a current age, temporary status, expiration date, or current price)?"
+    "Does this statement contain a time-sensitive, temporary, or expiring fact or event "
+    "that will become outdated or end later (such as a current age, temporary status or trip, "
+    "event until a date, expiration date, or current price)?"
 )
 
 
@@ -57,11 +78,24 @@ def usage(file=sys.stdout) -> None:
         "Usage: ainote [options] [--] [thought...]\n"
         "       ainote --list [-d VAULT]\n"
         "       ainote --link [RELPATH] [-d VAULT] [--dry-run]\n"
-        "       ainote --check-expiry [-d VAULT] [--fast] [--write] [--dry-run]\n"
+        "       ainote --check-expiry [-d VAULT] [--fast] [--write] [--prune] [--dry-run]\n"
+        "       ainote --events [-d VAULT] [--days N] [-q|--quiet] [--no-prune] [--dry-run]\n"
+        "       ainote --diary [thought...] [-d VAULT] [-e|--edit] [--dry-run]\n"
+        "       ainote --diary-config [HH:MM|on|off] [--dry-run]\n"
+        "       ainote --notify-diary [-d VAULT] [--force] [--dry-run]\n"
+        "       ainote --install-diary-timer [HH:MM] [-d VAULT] [--dry-run]\n"
+        "       ainote --uninstall-diary-timer [--dry-run]\n"
+        "       ainote --review [--agent auto|agy|claude|opencode|local] [--print-prompt] [-d VAULT]\n"
+        "       ainote --learn [LESSON] [--list] [--viewer auto|glow|tdf|less|cat] [--quiz-only] [--reset] [-d VAULT]\n"
+        "       ainote --prune [-d VAULT] [--no-backlinks] [--dry-run]\n"
+        "       ainote --delete RELPATH [-d VAULT] [-y] [--no-backlinks] [--dry-run]\n"
+        "       ainote --shell-init [fish|bash|zsh] [--days N] [-d VAULT]\n"
+        "       ainote --install-hook [fish|bash|zsh] [--days N] [-d VAULT] [--dry-run]\n"
+        "       ainote --uninstall-hook [fish|bash|zsh] [--dry-run]\n"
         "\n"
         "Capture thoughts into your Obsidian/notes folder (default: ~/obsidian/thoughts)\n"
         "using Laya decision-model tagging, atomic topic splitting, [[wikilinks]],\n"
-        "expiring-fact detection, and aitag indexing.\n"
+        "expiring/auto-deleting note handling, and aitag indexing.\n"
         "Reads from positional args, piped stdin, or interactive stdin (Ctrl-D).\n"
         "\n"
         "Options:\n"
@@ -69,22 +103,57 @@ def usage(file=sys.stdout) -> None:
         "  -f, --folder SUB            Force subfolder inside vault\n"
         "  -T, --title TITLE           Explicit note title override\n"
         "  -t, --tag TAGS              Extra comma-separated tags (repeatable)\n"
+        "      --uses RESOURCES        Extra comma-separated resources used/consumed (repeatable)\n"
+        "      --grows RESOURCES       Extra comma-separated resources grown/built (repeatable)\n"
+        "      --no-resources          Skip Laya resource uses/grows classification\n"
+        "      --until, --delete-after DATE\n"
+        "                              Auto-delete note after DATE (YYYY-MM-DD, 7d, 2w, Jan 15, Friday)\n"
         "      --append RELPATH        Force appending into an existing note (relative to vault)\n"
         "      --new                   Force creating a new note (never append)\n"
-        "  -y, --yes                   Non-interactive: auto date-stamp expiring facts without prompting\n"
+        "  -y, --yes                   Non-interactive: auto-confirm date-stamps, detected delete dates, and --delete\n"
         "      --no-split              Treat entire input as one note without clause splitting\n"
         "      --llm                   Opt-in to local text LLM for prose/title/summary generation\n"
         "      --no-links              Skip [[wikilinks]] and backlinks\n"
-        "      --no-backlinks          Add outgoing [[wikilinks]] only; do not edit linked notes\n"
+        "      --no-backlinks          Do not edit linked notes (skip backlink adds/removals)\n"
         "      --no-conflict-check     Skip Laya conflict/update/removal check against existing notes\n"
         "      --no-aitag              Skip SQLite/xattr indexing\n"
-        "      --dry-run               Print planned actions, metadata, and Markdown without writing\n"
+        "      --dry-run               Print planned actions, metadata, and Markdown without writing/deleting\n"
         "  -e, --edit                  Open saved note in $EDITOR (default: nvim)\n"
         "      --list                  List all notes in vault with folder, group, tags, and links\n"
         "      --link [RELPATH]        Discover and add missing reciprocal [[wikilinks]] (uses text LLM)\n"
         "      --check-expiry, --stale Audit vault for expired or time-sensitive facts (uses Laya)\n"
-        "      --fast                  With --check-expiry: check frontmatter expires dates only\n"
+        "      --fast                  With --check-expiry: check frontmatter expires/delete_after dates only\n"
         "      --write                 With --check-expiry: stamp expires/expiry_checked into frontmatter\n"
+        "      --prune                 Delete notes past their delete_after date (normal expires stay review-only)\n"
+        "      --delete, --rm TARGET   Delete a note by relative path or stem (cleans SQLite & backlinks; repeatable)\n"
+        "      --events, --check-events Fast zero-LLM event/expiry check + auto-prune (ideal for shell startup)\n"
+        "      --days N                With --events/--shell-init/--install-hook: lookahead window in days (default: 14)\n"
+        "      --review-days N         With --events: days between deep-review nudges (default: 14)\n"
+        "  -q, --quiet                 With --events: print nothing if there are no events, expirations, or nudges\n"
+        "      --no-prune              With --events: report due auto-delete notes without deleting them\n"
+        "      --no-diary-nudge        With --events: skip daily diary reminder nudge\n"
+        "      --no-review-nudge       With --events: skip periodic deep-review nudge\n"
+        "      --no-learn-nudge        With --events: skip next-lesson learning nudge\n"
+        "      --diary                 Write/append today's diary note (diary/YYYY-MM-DD.md) with optional prompts\n"
+        "      --diary-config, --diary-after [HH:MM|on|off]\n"
+        "                              Configure daily diary reminder time (default: after 20:00) or turn off/on\n"
+        "      --notify-diary          Send desktop notification if today's diary entry hasn't been written\n"
+        "      --force                 With --notify-diary: send notification even if already journaled/notified today\n"
+        "      --install-diary-timer [HH:MM]\n"
+        "                              Install daily systemd user timer for --notify-diary (default: 20:00)\n"
+        "      --uninstall-diary-timer Remove installed daily diary systemd user timer\n"
+        "      --review, --garden      Run periodic deep vault review/prune with agy or another strong model\n"
+        "      --agent NAME            With --review: auto (default), agy, claude, opencode, or local\n"
+        "      --print-prompt          With --review: print the generated vault review prompt without launching agent\n"
+        "      --mark-reviewed         With --review: mark vault as reviewed today without launching agent\n"
+        "      --learn [LESSON]        Sequential lesson study + quiz mode from <vault>/learn/ (unlock next by passing)\n"
+        "      --learn-dir DIR         Override lessons directory (default: <vault>/learn)\n"
+        "      --viewer NAME           With --learn: auto (glow for .md, tdf for .pdf), glow, tdf, less, or cat\n"
+        "      --quiz-only             With --learn: skip opening viewer and go straight to the lesson quiz\n"
+        "      --reset                 With --learn: reset progress (all lessons, or specify a lesson)\n"
+        "      --shell-init [SHELL]    Print shell startup hook snippet for fish, bash, or zsh (auto-detects $SHELL)\n"
+        "      --install-hook [SHELL]  Install startup event-check hook for fish, bash, or zsh\n"
+        "      --uninstall-hook [SHELL] Remove installed startup event-check hook for fish, bash, or zsh\n"
         "  -m, --model MODEL           Override text model ID (for --llm / --link)\n"
         "      --decision-model MODEL  Override Laya decision model (or set LLAMA_DECISION_MODEL)\n"
         "  -v, --verbose               Show Laya scores and debug details\n"
@@ -96,9 +165,14 @@ def usage(file=sys.stdout) -> None:
 def parse_args(argv: list[str]) -> dict:
     opts = {
         "vault": local_ai_kb.get_notes_dir(),
+        "vault_explicit": None,
         "folder": None,
         "title": None,
         "extra_tags": [],
+        "extra_uses": [],
+        "extra_grows": [],
+        "no_resources": False,
+        "delete_after": None,
         "append": None,
         "force_new": False,
         "yes": False,
@@ -114,6 +188,38 @@ def parse_args(argv: list[str]) -> dict:
         "link_mode": False,
         "link_target": None,
         "check_expiry_mode": False,
+        "prune_mode": False,
+        "delete_targets": [],
+        "events_mode": False,
+        "events_days": DEFAULT_EVENTS_DAYS,
+        "review_days": DEFAULT_REVIEW_INTERVAL_DAYS,
+        "quiet": False,
+        "no_prune": False,
+        "no_diary_nudge": False,
+        "no_review_nudge": False,
+        "no_learn_nudge": False,
+        "diary_mode": False,
+        "diary_config_mode": False,
+        "diary_config_value": None,
+        "notify_diary_mode": False,
+        "force": False,
+        "install_diary_timer_mode": False,
+        "uninstall_diary_timer_mode": False,
+        "diary_timer_time": None,
+        "review_mode": False,
+        "review_agent": "auto",
+        "print_prompt": False,
+        "mark_reviewed": False,
+        "learn_mode": False,
+        "learn_target": None,
+        "learn_dir": None,
+        "learn_viewer": "auto",
+        "quiz_only": False,
+        "learn_reset": False,
+        "shell_init_mode": False,
+        "install_hook_mode": False,
+        "uninstall_hook_mode": False,
+        "shell_name": None,
         "fast": False,
         "write": False,
         "model": os.environ.get("AI_MODEL") or os.environ.get("LLAMA_MODEL"),
@@ -139,10 +245,13 @@ def parse_args(argv: list[str]) -> dict:
             if i + 1 >= len(argv):
                 print("Error: --vault requires a value", file=sys.stderr)
                 sys.exit(2)
+            opts["vault_explicit"] = argv[i + 1]
             opts["vault"] = os.path.expanduser(argv[i + 1])
             i += 2
         elif arg.startswith("--vault="):
-            opts["vault"] = os.path.expanduser(arg.split("=", 1)[1])
+            raw_v = arg.split("=", 1)[1]
+            opts["vault_explicit"] = raw_v
+            opts["vault"] = os.path.expanduser(raw_v)
             i += 1
         elif arg in ("-f", "--folder"):
             if i + 1 >= len(argv):
@@ -170,6 +279,27 @@ def parse_args(argv: list[str]) -> dict:
             i += 2
         elif arg.startswith("--tag="):
             opts["extra_tags"].extend(t.strip() for t in arg.split("=", 1)[1].split(",") if t.strip())
+            i += 1
+        elif arg == "--uses":
+            if i + 1 >= len(argv):
+                print("Error: --uses requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["extra_uses"].extend(r.strip() for r in argv[i + 1].split(",") if r.strip())
+            i += 2
+        elif arg.startswith("--uses="):
+            opts["extra_uses"].extend(r.strip() for r in arg.split("=", 1)[1].split(",") if r.strip())
+            i += 1
+        elif arg == "--grows":
+            if i + 1 >= len(argv):
+                print("Error: --grows requires a value", file=sys.stderr)
+                sys.exit(2)
+            opts["extra_grows"].extend(r.strip() for r in argv[i + 1].split(",") if r.strip())
+            i += 2
+        elif arg.startswith("--grows="):
+            opts["extra_grows"].extend(r.strip() for r in arg.split("=", 1)[1].split(",") if r.strip())
+            i += 1
+        elif arg == "--no-resources":
+            opts["no_resources"] = True
             i += 1
         elif arg == "--append":
             if i + 1 >= len(argv):
@@ -224,8 +354,241 @@ def parse_args(argv: list[str]) -> dict:
             opts["link_mode"] = True
             opts["link_target"] = arg.split("=", 1)[1] or None
             i += 1
+        elif arg in ("--until", "--delete-after"):
+            if i + 1 >= len(argv):
+                print(f"Error: {arg} requires a date value", file=sys.stderr)
+                sys.exit(2)
+            parsed_d = local_ai_kb.parse_date_spec(argv[i + 1])
+            if parsed_d is None:
+                print(
+                    f"Error: invalid date for {arg}: '{argv[i + 1]}' "
+                    "(try YYYY-MM-DD, 7d, 2w, tomorrow, Friday, or 'Jan 15')",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            opts["delete_after"] = parsed_d.isoformat()
+            i += 2
+        elif arg.startswith("--until=") or arg.startswith("--delete-after="):
+            flag_name, raw_d = arg.split("=", 1)
+            parsed_d = local_ai_kb.parse_date_spec(raw_d)
+            if parsed_d is None:
+                print(
+                    f"Error: invalid date for {flag_name}: '{raw_d}' "
+                    "(try YYYY-MM-DD, 7d, 2w, tomorrow, Friday, or 'Jan 15')",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            opts["delete_after"] = parsed_d.isoformat()
+            i += 1
         elif arg in ("--check-expiry", "--stale"):
             opts["check_expiry_mode"] = True
+            i += 1
+        elif arg == "--prune":
+            opts["prune_mode"] = True
+            i += 1
+        elif arg in ("--delete", "--rm"):
+            if i + 1 >= len(argv):
+                print(f"Error: {arg} requires a note path or title/stem", file=sys.stderr)
+                sys.exit(2)
+            opts["delete_targets"].append(argv[i + 1])
+            i += 2
+        elif arg.startswith("--delete=") or arg.startswith("--rm="):
+            val = arg.split("=", 1)[1].strip()
+            if not val:
+                print(f"Error: {arg.split('=', 1)[0]} requires a note path or title/stem", file=sys.stderr)
+                sys.exit(2)
+            opts["delete_targets"].append(val)
+            i += 1
+        elif arg in ("--events", "--check-events"):
+            opts["events_mode"] = True
+            i += 1
+        elif arg == "--days":
+            if i + 1 >= len(argv):
+                print("Error: --days requires a non-negative integer", file=sys.stderr)
+                sys.exit(2)
+            try:
+                days_val = int(argv[i + 1])
+                if days_val < 0:
+                    raise ValueError
+            except ValueError:
+                print(f"Error: invalid --days value '{argv[i + 1]}' (expected non-negative integer)", file=sys.stderr)
+                sys.exit(2)
+            opts["events_days"] = days_val
+            i += 2
+        elif arg.startswith("--days="):
+            raw_days = arg.split("=", 1)[1]
+            try:
+                days_val = int(raw_days)
+                if days_val < 0:
+                    raise ValueError
+            except ValueError:
+                print(f"Error: invalid --days value '{raw_days}' (expected non-negative integer)", file=sys.stderr)
+                sys.exit(2)
+            opts["events_days"] = days_val
+            i += 1
+        elif arg in ("-q", "--quiet"):
+            opts["quiet"] = True
+            i += 1
+        elif arg == "--no-prune":
+            opts["no_prune"] = True
+            i += 1
+        elif arg == "--no-diary-nudge":
+            opts["no_diary_nudge"] = True
+            i += 1
+        elif arg == "--no-review-nudge":
+            opts["no_review_nudge"] = True
+            i += 1
+        elif arg == "--no-learn-nudge":
+            opts["no_learn_nudge"] = True
+            i += 1
+        elif arg == "--review-days":
+            if i + 1 >= len(argv):
+                print("Error: --review-days requires a positive integer", file=sys.stderr)
+                sys.exit(2)
+            try:
+                rv_days = int(argv[i + 1])
+                if rv_days <= 0:
+                    raise ValueError
+            except ValueError:
+                print(f"Error: invalid --review-days value '{argv[i + 1]}' (expected positive integer)", file=sys.stderr)
+                sys.exit(2)
+            opts["review_days"] = rv_days
+            i += 2
+        elif arg.startswith("--review-days="):
+            raw_rv = arg.split("=", 1)[1]
+            try:
+                rv_days = int(raw_rv)
+                if rv_days <= 0:
+                    raise ValueError
+            except ValueError:
+                print(f"Error: invalid --review-days value '{raw_rv}' (expected positive integer)", file=sys.stderr)
+                sys.exit(2)
+            opts["review_days"] = rv_days
+            i += 1
+        elif arg == "--diary":
+            opts["diary_mode"] = True
+            i += 1
+        elif arg in ("--diary-config", "--diary-after"):
+            opts["diary_config_mode"] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["diary_config_value"] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith("--diary-config=") or arg.startswith("--diary-after="):
+            opts["diary_config_mode"] = True
+            opts["diary_config_value"] = arg.split("=", 1)[1].strip() or None
+            i += 1
+        elif arg == "--notify-diary":
+            opts["notify_diary_mode"] = True
+            i += 1
+        elif arg == "--force":
+            opts["force"] = True
+            i += 1
+        elif arg == "--install-diary-timer":
+            opts["install_diary_timer_mode"] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["diary_timer_time"] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith("--install-diary-timer="):
+            opts["install_diary_timer_mode"] = True
+            opts["diary_timer_time"] = arg.split("=", 1)[1].strip() or DEFAULT_DIARY_TIME
+            i += 1
+        elif arg == "--uninstall-diary-timer":
+            opts["uninstall_diary_timer_mode"] = True
+            i += 1
+        elif arg in ("--review", "--garden"):
+            opts["review_mode"] = True
+            i += 1
+        elif arg == "--agent":
+            if i + 1 >= len(argv):
+                print(f"Error: --agent requires a value ({', '.join(SUPPORTED_REVIEW_AGENTS)})", file=sys.stderr)
+                sys.exit(2)
+            ag = argv[i + 1].strip().lower()
+            if ag not in SUPPORTED_REVIEW_AGENTS:
+                print(f"Error: invalid --agent '{argv[i + 1]}' (expected {', '.join(SUPPORTED_REVIEW_AGENTS)})", file=sys.stderr)
+                sys.exit(2)
+            opts["review_agent"] = ag
+            i += 2
+        elif arg.startswith("--agent="):
+            ag = arg.split("=", 1)[1].strip().lower()
+            if ag not in SUPPORTED_REVIEW_AGENTS:
+                print(f"Error: invalid --agent '{ag}' (expected {', '.join(SUPPORTED_REVIEW_AGENTS)})", file=sys.stderr)
+                sys.exit(2)
+            opts["review_agent"] = ag
+            i += 1
+        elif arg == "--print-prompt":
+            opts["print_prompt"] = True
+            i += 1
+        elif arg == "--mark-reviewed":
+            opts["mark_reviewed"] = True
+            i += 1
+        elif arg == "--learn":
+            opts["learn_mode"] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["learn_target"] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith("--learn="):
+            opts["learn_mode"] = True
+            opts["learn_target"] = arg.split("=", 1)[1].strip() or None
+            i += 1
+        elif arg == "--learn-dir":
+            if i + 1 >= len(argv):
+                print("Error: --learn-dir requires a directory path", file=sys.stderr)
+                sys.exit(2)
+            opts["learn_dir"] = os.path.expanduser(argv[i + 1])
+            i += 2
+        elif arg.startswith("--learn-dir="):
+            opts["learn_dir"] = os.path.expanduser(arg.split("=", 1)[1])
+            i += 1
+        elif arg == "--viewer":
+            if i + 1 >= len(argv):
+                print(f"Error: --viewer requires a value ({', '.join(SUPPORTED_VIEWERS)})", file=sys.stderr)
+                sys.exit(2)
+            vw = argv[i + 1].strip().lower()
+            if vw not in SUPPORTED_VIEWERS:
+                print(f"Error: invalid --viewer '{argv[i + 1]}' (expected {', '.join(SUPPORTED_VIEWERS)})", file=sys.stderr)
+                sys.exit(2)
+            opts["learn_viewer"] = vw
+            i += 2
+        elif arg.startswith("--viewer="):
+            vw = arg.split("=", 1)[1].strip().lower()
+            if vw not in SUPPORTED_VIEWERS:
+                print(f"Error: invalid --viewer '{vw}' (expected {', '.join(SUPPORTED_VIEWERS)})", file=sys.stderr)
+                sys.exit(2)
+            opts["learn_viewer"] = vw
+            i += 1
+        elif arg == "--quiz-only":
+            opts["quiz_only"] = True
+            i += 1
+        elif arg == "--reset":
+            opts["learn_reset"] = True
+            i += 1
+        elif arg in ("--shell-init", "--install-hook", "--uninstall-hook"):
+            mode_key = {
+                "--shell-init": "shell_init_mode",
+                "--install-hook": "install_hook_mode",
+                "--uninstall-hook": "uninstall_hook_mode",
+            }[arg]
+            opts[mode_key] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["shell_name"] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith(("--shell-init=", "--install-hook=", "--uninstall-hook=")):
+            flag_name, raw_sh = arg.split("=", 1)
+            mode_key = {
+                "--shell-init": "shell_init_mode",
+                "--install-hook": "install_hook_mode",
+                "--uninstall-hook": "uninstall_hook_mode",
+            }[flag_name]
+            opts[mode_key] = True
+            opts["shell_name"] = raw_sh.strip() or None
             i += 1
         elif arg == "--fast":
             opts["fast"] = True
@@ -262,9 +625,99 @@ def parse_args(argv: list[str]) -> dict:
         print("Error: --append and --new cannot be used together", file=sys.stderr)
         sys.exit(2)
 
-    if opts["list_mode"] or opts["link_mode"] or opts["check_expiry_mode"]:
+    hook_modes = sum(
+        bool(opts[k]) for k in ("shell_init_mode", "install_hook_mode", "uninstall_hook_mode")
+    )
+    if hook_modes > 1:
+        print(
+            "Error: --shell-init, --install-hook, and --uninstall-hook cannot be used together",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    if opts["install_diary_timer_mode"] and opts["uninstall_diary_timer_mode"]:
+        print("Error: --install-diary-timer and --uninstall-diary-timer cannot be used together", file=sys.stderr)
+        sys.exit(2)
+
+    if opts["install_diary_timer_mode"] and opts["diary_timer_time"] is not None and parse_hhmm(opts["diary_timer_time"]) is None:
+        print(
+            f"Error: invalid time '{opts['diary_timer_time']}' for --install-diary-timer (expected HH:MM, e.g. 20:00)",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    if opts["diary_config_mode"] and opts["diary_config_value"] is not None:
+        raw_dc = opts["diary_config_value"].strip().lower()
+        if raw_dc not in ("on", "off") and parse_hhmm(raw_dc) is None:
+            print(
+                f"Error: invalid --diary-config value '{opts['diary_config_value']}' "
+                "(expected HH:MM like 20:00, 'on', or 'off')",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+    if opts["delete_targets"] and (
+        opts["list_mode"]
+        or opts["link_mode"]
+        or opts["check_expiry_mode"]
+        or opts["prune_mode"]
+        or opts["events_mode"]
+        or opts["diary_mode"]
+        or opts["diary_config_mode"]
+        or opts["notify_diary_mode"]
+        or opts["install_diary_timer_mode"]
+        or opts["uninstall_diary_timer_mode"]
+        or opts["review_mode"]
+        or opts["learn_mode"]
+        or hook_modes > 0
+    ):
+        print("Error: --delete cannot be combined with other action modes", file=sys.stderr)
+        sys.exit(2)
+
+    if (
+        opts["list_mode"]
+        or opts["link_mode"]
+        or opts["check_expiry_mode"]
+        or opts["prune_mode"]
+        or opts["events_mode"]
+        or opts["diary_config_mode"]
+        or opts["notify_diary_mode"]
+        or opts["install_diary_timer_mode"]
+        or opts["uninstall_diary_timer_mode"]
+        or opts["review_mode"]
+        or opts["learn_mode"]
+        or hook_modes > 0
+        or opts["delete_targets"]
+    ):
         if opts["link_mode"] and not opts["link_target"] and positional:
             opts["link_target"] = " ".join(positional).strip()
+        if opts["learn_mode"] and not opts["learn_target"] and positional:
+            opts["learn_target"] = " ".join(positional).strip()
+        if opts["diary_config_mode"] and opts["diary_config_value"] is None and positional:
+            opts["diary_config_value"] = positional[0].strip()
+            raw_dc = opts["diary_config_value"].lower()
+            if raw_dc not in ("on", "off") and parse_hhmm(raw_dc) is None:
+                print(
+                    f"Error: invalid --diary-config value '{opts['diary_config_value']}' "
+                    "(expected HH:MM like 20:00, 'on', or 'off')",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+        if hook_modes > 0 and not opts["shell_name"] and positional:
+            opts["shell_name"] = positional[0].strip()
+        if opts["delete_targets"] and positional:
+            opts["delete_targets"].extend(positional)
+        return opts
+
+    if opts["diary_mode"]:
+        pos_text = " ".join(positional).strip()
+        stdin_text = ""
+        if not sys.stdin.isatty():
+            stdin_text = sys.stdin.read().strip()
+        if pos_text and stdin_text:
+            opts["thought"] = f"{pos_text}\n\n{stdin_text}"
+        else:
+            opts["thought"] = pos_text or stdin_text
         return opts
 
     pos_text = " ".join(positional).strip()
@@ -331,9 +784,12 @@ def scan_vault(vault_dir: str) -> tuple[list[str], list[dict]]:
                     "title": title,
                     "group": str(meta.get("group") or ""),
                     "tags": tags,
+                    "uses_resources": local_ai_kb.extract_frontmatter_list(meta, "uses_resources"),
+                    "grows_resources": local_ai_kb.extract_frontmatter_list(meta, "grows_resources"),
                     "summary": summary,
                     "as_of": str(meta.get("as_of") or "").strip(),
                     "expires": str(meta.get("expires") or "").strip(),
+                    "delete_after": str(meta.get("delete_after") or "").strip(),
                     "expiry_reason": str(meta.get("expiry_reason") or "").strip(),
                     "expiry_checked": str(meta.get("expiry_checked") or "").strip(),
                     "created": str(meta.get("created") or "").strip(),
@@ -355,11 +811,16 @@ def classify_clause_laya(
     decision_model: str,
     clause: str,
     taxonomy: tuple[dict[str, str], dict[str, str], dict[str, str]] | None = None,
+    resources: dict[str, str] | None = None,
+    classify_resources: bool = True,
 ) -> dict:
     if taxonomy is None:
         groups, all_tags, tag_groups, _ = local_ai_kb.load_tag_taxonomy()
     else:
         groups, all_tags, tag_groups = taxonomy
+
+    if resources is None and classify_resources:
+        resources = local_ai_kb.load_resource_taxonomy()
 
     note_tags = {k: v for k, v in all_tags.items() if k.lower() != "notes"}
 
@@ -370,10 +831,12 @@ def classify_clause_laya(
         flags=re.IGNORECASE,
     )
     resp = None
+    used_norm = ""
     for limit in (1500, 900, 450):
         norm = local_ai_kb.normalize_for_decision(laya_clause, filename="", max_chars=limit)
         if len(norm) < 4:
             break
+        used_norm = norm
         try:
             resp = local_ai_kb.classify_two_stage_laya(
                 base_url,
@@ -386,6 +849,9 @@ def classify_clause_laya(
                 tag_prefix="Is this note about",
                 extra_questions={"expiring": {"type": "noul", "instructions": EXPIRING_QUESTION}},
                 flat_cutoff=8,
+                max_groups=MAX_TAG_GROUPS,
+                secondary_group_threshold=0.25,
+                tertiary_group_threshold=0.30,
             )
             break
         except local_ai_kb.SystemOneError as e:
@@ -394,6 +860,30 @@ def classify_clause_laya(
                 continue
             print(f"Warning: Laya classification failed: {e}", file=sys.stderr)
             break
+
+    res_resp: dict = {"uses": [], "grows": [], "uses_scores": {}, "grows_scores": {}}
+    if classify_resources and resources and len(used_norm) >= 4:
+        for limit in (1500, 900, 450):
+            r_norm = local_ai_kb.normalize_for_decision(laya_clause, filename="", max_chars=limit)
+            if len(r_norm) < 4:
+                break
+            try:
+                res_resp = local_ai_kb.classify_resources_laya(
+                    base_url,
+                    decision_model,
+                    r_norm,
+                    resources=resources,
+                    uses_threshold=RESOURCE_USES_THRESHOLD,
+                    grows_threshold=RESOURCE_GROWS_THRESHOLD,
+                    max_per_side=MAX_RESOURCES_PER_SIDE,
+                )
+                break
+            except local_ai_kb.SystemOneError as e:
+                msg = str(e).lower()
+                if "too large" in msg or "batch size" in msg or "token" in msg or "context" in msg:
+                    continue
+                print(f"Warning: Laya resource classification failed: {e}", file=sys.stderr)
+                break
 
     group_scores = (resp or {}).get("group_scores") or {}
     raw_scores = (resp or {}).get("tag_scores") or {}
@@ -405,10 +895,10 @@ def classify_clause_laya(
         group_scores,
         tag_groups,
         primary_threshold=TAG_THRESHOLD,
-        secondary_threshold=0.60,
-        max_delta=0.20,
-        max_tags=3,
-        min_secondary_group_conf=0.35,
+        secondary_threshold=SECONDARY_TAG_THRESHOLD,
+        max_delta=MAX_TAG_DELTA,
+        max_tags=MAX_TOPIC_TAGS,
+        min_secondary_group_conf=MIN_SECONDARY_GROUP_CONF,
     )
 
     if selected_tags:
@@ -437,6 +927,10 @@ def classify_clause_laya(
         "group_conf": group_conf,
         "folder": folder,
         "tags": selected_tags,
+        "uses_resources": res_resp.get("uses") or [],
+        "grows_resources": res_resp.get("grows") or [],
+        "uses_scores": res_resp.get("uses_scores") or {},
+        "grows_scores": res_resp.get("grows_scores") or {},
         "is_expiring": exp_score >= EXPIRY_THRESHOLD,
         "exp_score": round(exp_score, 4),
         "selected_groups": (resp or {}).get("selected_groups") or [],
@@ -474,12 +968,25 @@ def split_into_clauses(text: str) -> list[str]:
     return clauses or [text]
 
 
+def _merge_scored_resources(existing: list[dict], incoming: list[dict]) -> list[dict]:
+    by_name: dict[str, dict] = {r["resource"]: dict(r) for r in existing if r.get("resource")}
+    for r in incoming:
+        name = r.get("resource")
+        if not name:
+            continue
+        if name not in by_name or float(r.get("score", 0.0)) > float(by_name[name].get("score", 0.0)):
+            by_name[name] = dict(r)
+    return sorted(by_name.values(), key=lambda x: float(x.get("score", 0.0)), reverse=True)
+
+
 def group_classified_clauses(classified: list[dict]) -> list[dict]:
     groups: list[dict] = []
-    bucket_map: dict[tuple[str, bool], dict] = {}
+    bucket_map: dict[tuple[str, bool, str], dict] = {}
 
     for item in classified:
-        key = (item["primary_tag"], item["is_expiring"])
+        det_until = str(item.get("detected_until") or "").strip()
+        det_phrase = str(item.get("detected_until_phrase") or "").strip()
+        key = (item["primary_tag"], item["is_expiring"], det_until)
         if key not in bucket_map:
             entry = {
                 "clauses": [item["text"]],
@@ -488,8 +995,12 @@ def group_classified_clauses(classified: list[dict]) -> list[dict]:
                 "group_conf": item["group_conf"],
                 "folder": item["folder"],
                 "tags": list(item["tags"]),
+                "uses_resources": list(item.get("uses_resources") or []),
+                "grows_resources": list(item.get("grows_resources") or []),
                 "is_expiring": item["is_expiring"],
                 "exp_score": item["exp_score"],
+                "detected_until": det_until,
+                "detected_until_phrase": det_phrase,
             }
             bucket_map[key] = entry
             groups.append(entry)
@@ -497,11 +1008,19 @@ def group_classified_clauses(classified: list[dict]) -> list[dict]:
             existing = bucket_map[key]
             existing["clauses"].append(item["text"])
             existing["exp_score"] = max(existing["exp_score"], item["exp_score"])
+            if not existing.get("detected_until_phrase") and det_phrase:
+                existing["detected_until_phrase"] = det_phrase
             seen = {t["tag"] for t in existing["tags"]}
             for t in item["tags"]:
                 if t["tag"] not in seen:
                     existing["tags"].append(t)
                     seen.add(t["tag"])
+            existing["uses_resources"] = _merge_scored_resources(
+                existing["uses_resources"], item.get("uses_resources") or []
+            )
+            existing["grows_resources"] = _merge_scored_resources(
+                existing["grows_resources"], item.get("grows_resources") or []
+            )
 
     for g in groups:
         g["text"] = "\n".join(g["clauses"]).strip()
@@ -843,13 +1362,16 @@ def resolve_conflict_action(conflict: dict, item_text: str, opts: dict) -> dict:
     print(f"  New message: \"{item_text.strip()}\"", file=sys.stderr)
 
     if kind == "remove" and default_line:
-        prompt = "  [d]elete matched line, [r]eplace line, [a]ppend dated update, [e]dit in $EDITOR, [n]ew note, [s]kip [d]: "
+        prompt = "  [d]elete matched line, [x] delete whole note, [r]eplace line, [a]ppend dated update, [e]dit in $EDITOR, [n]ew note, [s]kip [d]: "
         default_choice = "d"
+    elif kind == "remove":
+        prompt = "  [x] delete whole note, [a]ppend dated update, [e]dit in $EDITOR, [n]ew note, [s]kip [x]: "
+        default_choice = "x"
     elif kind == "replace" and default_line:
-        prompt = "  [r]eplace matched line, [a]ppend dated update, [d]elete matched line, [e]dit in $EDITOR, [n]ew note, [s]kip [r]: "
+        prompt = "  [r]eplace matched line, [a]ppend dated update, [d]elete matched line, [x] delete whole note, [e]dit in $EDITOR, [n]ew note, [s]kip [r]: "
         default_choice = "r"
     else:
-        prompt = "  [a]ppend to note, [e]dit in $EDITOR, [n]ew note, [s]kip [a]: "
+        prompt = "  [a]ppend to note, [x] delete whole note, [e]dit in $EDITOR, [n]ew note, [s]kip [a]: "
         default_choice = "a"
 
     choice = (input(prompt).strip().lower() or default_choice)
@@ -859,6 +1381,8 @@ def resolve_conflict_action(conflict: dict, item_text: str, opts: dict) -> dict:
         return {"action": "create", "target_note": None, "target_line": "", "replacement_line": ""}
     if choice == "e":
         return {"action": "edit", "target_note": n, "target_line": "", "replacement_line": ""}
+    if choice == "x":
+        return {"action": "delete_note", "target_note": n, "target_line": "", "replacement_line": ""}
 
     if choice in ("r", "d") and default_line:
         chosen_line = default_line
@@ -897,9 +1421,12 @@ def render_frontmatter(meta: dict) -> str:
         "title",
         "group",
         "tags",
+        "uses_resources",
+        "grows_resources",
         "summary",
         "as_of",
         "expires",
+        "delete_after",
         "expiry_reason",
         "expiry_checked",
         "created",
@@ -970,12 +1497,18 @@ def build_new_note_markdown(validated: dict, group_name: str, all_tags: list[str
         "created": today,
         "updated": today,
     }
+    if validated.get("uses_resources"):
+        meta["uses_resources"] = validated["uses_resources"]
+    if validated.get("grows_resources"):
+        meta["grows_resources"] = validated["grows_resources"]
     if validated.get("as_of"):
         meta["as_of"] = validated["as_of"]
     if validated.get("expires"):
         meta["expires"] = validated["expires"]
         if validated.get("expiry_reason"):
             meta["expiry_reason"] = validated["expiry_reason"]
+    if validated.get("delete_after"):
+        meta["delete_after"] = validated["delete_after"]
     if group_name and group_name != "unclassified":
         meta["group"] = group_name
 
@@ -1011,6 +1544,18 @@ def build_appended_note_markdown(
         meta["group"] = group_name
     if merged_tags:
         meta["tags"] = merged_tags
+    merged_uses = merge_tag_lists(
+        local_ai_kb.extract_frontmatter_list(meta, "uses_resources"),
+        validated.get("uses_resources") or [],
+    )
+    if merged_uses:
+        meta["uses_resources"] = merged_uses
+    merged_grows = merge_tag_lists(
+        local_ai_kb.extract_frontmatter_list(meta, "grows_resources"),
+        validated.get("grows_resources") or [],
+    )
+    if merged_grows:
+        meta["grows_resources"] = merged_grows
     if not meta.get("summary") and validated["summary"]:
         meta["summary"] = validated["summary"]
     if validated.get("as_of"):
@@ -1019,6 +1564,8 @@ def build_appended_note_markdown(
         meta["expires"] = validated["expires"]
         if validated.get("expiry_reason"):
             meta["expiry_reason"] = validated["expiry_reason"]
+    if validated.get("delete_after"):
+        meta["delete_after"] = validated["delete_after"]
     if not meta.get("created"):
         meta["created"] = today
     meta["updated"] = today
@@ -1056,12 +1603,26 @@ def build_replaced_note_markdown(
         meta["group"] = group_name
     if merged_tags:
         meta["tags"] = merged_tags
+    merged_uses = merge_tag_lists(
+        local_ai_kb.extract_frontmatter_list(meta, "uses_resources"),
+        validated.get("uses_resources") or [],
+    )
+    if merged_uses:
+        meta["uses_resources"] = merged_uses
+    merged_grows = merge_tag_lists(
+        local_ai_kb.extract_frontmatter_list(meta, "grows_resources"),
+        validated.get("grows_resources") or [],
+    )
+    if merged_grows:
+        meta["grows_resources"] = merged_grows
     if validated.get("as_of"):
         meta["as_of"] = validated["as_of"]
     if validated.get("expires"):
         meta["expires"] = validated["expires"]
         if validated.get("expiry_reason"):
             meta["expiry_reason"] = validated["expiry_reason"]
+    if validated.get("delete_after"):
+        meta["delete_after"] = validated["delete_after"]
     if not meta.get("created"):
         meta["created"] = today
     meta["updated"] = today
@@ -1326,8 +1887,122 @@ def run_list_mode(vault_dir: str) -> None:
         grp_str = f"\033[1;34m{grp}\033[0m" if use_color else grp
         tags_str = ", ".join(n["tags"]) if n["tags"] else "-"
         links_str = ", ".join(f"[[{lk}]]" for lk in n["links"]) if n["links"] else "-"
-        exp_str = f"  (expires: {n['expires']})" if n.get("expires") else ""
-        print(f"{n['rel_path']}  {grp_str}  tags: {tags_str}  links: {links_str}{exp_str}")
+        badges = []
+        if n.get("uses_resources"):
+            badges.append(f"uses: {', '.join(n['uses_resources'])}")
+        if n.get("grows_resources"):
+            badges.append(f"grows: {', '.join(n['grows_resources'])}")
+        if n.get("delete_after"):
+            badges.append(f"delete_after: {n['delete_after']}")
+        if n.get("expires"):
+            badges.append(f"expires: {n['expires']}")
+        badge_str = f"  ({'; '.join(badges)})" if badges else ""
+        print(f"{n['rel_path']}  {grp_str}  tags: {tags_str}  links: {links_str}{badge_str}")
+
+
+def run_prune_mode(opts: dict) -> list[dict]:
+    vault_dir = opts["vault"]
+    pruned = local_ai_kb.prune_expired_notes(
+        vault_dir=vault_dir,
+        dry_run=opts["dry_run"],
+        clean_backlinks=not opts["no_backlinks"],
+    )
+    if not pruned:
+        print("No expired auto-delete notes to prune.")
+        return []
+    verb = "Would delete" if opts["dry_run"] else "Deleted"
+    for item in pruned:
+        extra = ""
+        if item.get("cleaned_backlinks"):
+            extra = f" (cleaned backlinks in: {', '.join(item['cleaned_backlinks'])})"
+        print(f"{verb}: {item['rel_path']}  (delete_after: {item['delete_after']}){extra}")
+    return pruned
+
+
+def resolve_delete_target(target: str, notes: list[dict]) -> tuple[dict | None, list[dict]]:
+    needle = target.strip().lstrip("/\\").replace("\\", "/").lower()
+    if not needle:
+        return None, []
+    needle_md = needle if needle.endswith(".md") else f"{needle}.md"
+    exact = [
+        n for n in notes
+        if n["rel_path"].replace("\\", "/").lower() in (needle, needle_md)
+    ]
+    if len(exact) == 1:
+        return exact[0], exact
+    if len(exact) > 1:
+        return None, exact
+
+    stem_needle = os.path.splitext(os.path.basename(needle))[0]
+    by_stem = [
+        n for n in notes
+        if n["stem"].lower() == stem_needle or n["title"].lower() == needle
+    ]
+    if len(by_stem) == 1:
+        return by_stem[0], by_stem
+    return None, by_stem
+
+
+def run_delete_mode(opts: dict) -> None:
+    vault_dir = opts["vault"]
+    _, notes = scan_vault(vault_dir)
+    if not notes:
+        print(f"No Markdown notes found in {vault_dir}.", file=sys.stderr)
+        sys.exit(1)
+
+    resolved: list[dict] = []
+    seen_abs: set[str] = set()
+    for target in opts["delete_targets"]:
+        match, candidates = resolve_delete_target(target, notes)
+        if match is None:
+            if len(candidates) > 1:
+                opts_list = ", ".join(c["rel_path"] for c in candidates)
+                print(
+                    f"Error: ambiguous delete target '{target}' (matches: {opts_list}); pass full relative path.",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"Error: note not found in vault: {target}", file=sys.stderr)
+            sys.exit(1)
+        if match["abs_path"] not in seen_abs:
+            seen_abs.add(match["abs_path"])
+            resolved.append(match)
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
+    conn = None
+    if not opts["dry_run"] and not opts["no_aitag"] and os.path.isfile(local_ai_kb.CACHE_DB):
+        conn = local_ai_kb.open_index_db(readonly=False)
+
+    try:
+        for note in resolved:
+            if interactive:
+                del_hint = f" (delete_after: {note['delete_after']})" if note.get("delete_after") else ""
+                print(f"\nNote: {note['rel_path']}{del_hint}", file=sys.stderr)
+                if note.get("summary"):
+                    print(f"  Summary: {note['summary']}", file=sys.stderr)
+                ans = input(f"  Delete {note['rel_path']}? [y/N]: ").strip().lower()
+                if ans not in ("y", "yes"):
+                    print(f"Skipped: {note['rel_path']}")
+                    continue
+
+            res = local_ai_kb.delete_note_file(
+                note["abs_path"],
+                vault_dir,
+                conn=conn,
+                clean_backlinks=not opts["no_backlinks"],
+                dry_run=opts["dry_run"],
+            )
+            verb = "Would delete" if opts["dry_run"] else "Deleted"
+            extra = ""
+            if res.get("cleaned_backlinks"):
+                extra = f" (cleaned backlinks in: {', '.join(res['cleaned_backlinks'])})"
+            print(f"{verb}: {res['rel_path']}{extra}")
+
+        if conn is not None:
+            conn.commit()
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def run_link_mode(opts: dict) -> None:
@@ -1455,6 +2130,30 @@ def run_check_expiry_mode(opts: dict) -> None:
     flagged = 0
 
     for n in notes:
+        del_str = n.get("delete_after") or ""
+        if del_str:
+            try:
+                del_date = date.fromisoformat(del_str)
+                days_left = (del_date - today).days
+                reason = n.get("summary") or "Auto-delete scheduled"
+                if days_left < 0:
+                    tag = f"[DELETE DUE {del_str}]"
+                    tag_c = f"\033[1;31m{tag}\033[0m" if use_color else tag
+                    print(f"{tag_c} {n['rel_path']} — {reason}")
+                    flagged += 1
+                elif days_left <= 30:
+                    tag = f"[AUTO-DELETE {del_str}]"
+                    tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+                    print(f"{tag_c} {n['rel_path']} — {reason}")
+                    flagged += 1
+                else:
+                    tracked_ok += 1
+                    if opts["verbose"]:
+                        print(f"[TRACKED delete_after {del_str}] {n['rel_path']} — {reason}")
+                continue
+            except ValueError:
+                pass
+
         exp_str = n.get("expires") or ""
         if exp_str:
             try:
@@ -1550,6 +2249,1001 @@ def run_check_expiry_mode(opts: dict) -> None:
         print(f"All checked notes look up to date ({tracked_ok} tracked with future expiry).")
 
 
+def detect_shell_name(explicit: str | None) -> str:
+    if explicit:
+        sh = explicit.strip().lower()
+        if sh in SUPPORTED_SHELLS:
+            return sh
+        print(
+            f"Error: unsupported shell '{explicit}' (expected one of: {', '.join(SUPPORTED_SHELLS)})",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    env_shell = os.path.basename(os.environ.get("SHELL") or "").strip().lower()
+    if env_shell in SUPPORTED_SHELLS:
+        return env_shell
+    print(
+        f"Error: could not detect shell from $SHELL ('{env_shell or 'unset'}'); "
+        f"pass one of: {', '.join(SUPPORTED_SHELLS)}",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+
+def _quote_for_shell(val: str, shell: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_./:@%+=,-]+", val):
+        return val
+    if shell == "fish":
+        escaped = val.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+    return shlex.quote(val)
+
+
+def build_events_hook_cmd(
+    shell: str,
+    days: int = DEFAULT_EVENTS_DAYS,
+    vault_explicit: str | None = None,
+) -> str:
+    parts = ["ainote", "--events", "--quiet"]
+    if days != DEFAULT_EVENTS_DAYS:
+        parts.extend(["--days", str(days)])
+    if vault_explicit:
+        parts.extend(["--vault", _quote_for_shell(os.path.expanduser(vault_explicit), shell)])
+    return " ".join(parts)
+
+
+def render_shell_hook(
+    shell: str,
+    days: int = DEFAULT_EVENTS_DAYS,
+    vault_explicit: str | None = None,
+) -> str:
+    cmd = build_events_hook_cmd(shell, days=days, vault_explicit=vault_explicit)
+    if shell == "fish":
+        return (
+            f"{SHELL_HOOK_START}\n"
+            "if status is-interactive; and command -q ainote\n"
+            f"    {cmd}\n"
+            "end\n"
+            f"{SHELL_HOOK_END}\n"
+        )
+    if shell == "bash":
+        return (
+            f"{SHELL_HOOK_START}\n"
+            'case "$-" in\n'
+            f"    *i*) command -v ainote >/dev/null 2>&1 && {cmd} ;;\n"
+            "esac\n"
+            f"{SHELL_HOOK_END}\n"
+        )
+    if shell == "zsh":
+        return (
+            f"{SHELL_HOOK_START}\n"
+            "if [[ -o interactive ]] && command -v ainote >/dev/null 2>&1; then\n"
+            f"    {cmd}\n"
+            "fi\n"
+            f"{SHELL_HOOK_END}\n"
+        )
+    raise ValueError(f"Unsupported shell: {shell}")
+
+
+def resolve_shell_hook_path(shell: str) -> str:
+    home = os.path.expanduser("~")
+    if shell == "fish":
+        xdg_cfg = os.path.expanduser(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"))
+        return os.path.join(xdg_cfg, "fish", "conf.d", "ainote-events.fish")
+    if shell == "bash":
+        return os.path.join(home, ".bashrc")
+    if shell == "zsh":
+        zdotdir = os.path.expanduser(os.environ.get("ZDOTDIR") or home)
+        return os.path.join(zdotdir, ".zshrc")
+    raise ValueError(f"Unsupported shell: {shell}")
+
+
+def upsert_shell_hook_block(existing: str, block: str) -> str:
+    pattern = re.compile(
+        rf"{re.escape(SHELL_HOOK_START)}.*?{re.escape(SHELL_HOOK_END)}\n?",
+        re.DOTALL,
+    )
+    normalized_block = block.rstrip("\n") + "\n"
+    if pattern.search(existing):
+        return pattern.sub(lambda _: normalized_block, existing, count=1)
+    if not existing.strip():
+        return normalized_block
+    return existing.rstrip("\n") + "\n\n" + normalized_block
+
+
+def remove_shell_hook_block(existing: str) -> tuple[str, bool]:
+    pattern = re.compile(
+        rf"\n*{re.escape(SHELL_HOOK_START)}.*?{re.escape(SHELL_HOOK_END)}\n*",
+        re.DOTALL,
+    )
+    if not pattern.search(existing):
+        return existing, False
+    updated = pattern.sub("\n\n", existing, count=1).strip("\n")
+    return (updated + "\n") if updated else "", True
+
+
+def run_shell_init_mode(opts: dict) -> None:
+    shell = detect_shell_name(opts.get("shell_name"))
+    print(
+        render_shell_hook(
+            shell,
+            days=opts["events_days"],
+            vault_explicit=opts.get("vault_explicit"),
+        ),
+        end="",
+    )
+
+
+def run_install_hook_mode(opts: dict) -> None:
+    shell = detect_shell_name(opts.get("shell_name"))
+    target_path = resolve_shell_hook_path(shell)
+    block = render_shell_hook(
+        shell,
+        days=opts["events_days"],
+        vault_explicit=opts.get("vault_explicit"),
+    )
+
+    if opts["dry_run"]:
+        print(f"Would install {shell} startup hook to {target_path}:")
+        print(block, end="")
+        return
+
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    if shell == "fish":
+        with open(target_path, "w", encoding="utf-8") as f:
+            f.write(block)
+    else:
+        existing = ""
+        if os.path.isfile(target_path):
+            with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                existing = f.read()
+        updated = upsert_shell_hook_block(existing, block)
+        with open(target_path, "w", encoding="utf-8") as f:
+            f.write(updated)
+
+    print(f"Installed {shell} startup hook in {target_path}")
+
+
+def run_uninstall_hook_mode(opts: dict) -> None:
+    shell = detect_shell_name(opts.get("shell_name"))
+    target_path = resolve_shell_hook_path(shell)
+
+    if not os.path.isfile(target_path):
+        print(f"No {shell} startup hook found at {target_path}.")
+        return
+
+    if shell == "fish":
+        if opts["dry_run"]:
+            print(f"Would remove {target_path}")
+            return
+        os.remove(target_path)
+        print(f"Removed {shell} startup hook ({target_path})")
+        return
+
+    with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+        existing = f.read()
+    updated, changed = remove_shell_hook_block(existing)
+    if not changed:
+        print(f"No ainote startup hook block found in {target_path}.")
+        return
+    if opts["dry_run"]:
+        print(f"Would remove ainote startup hook block from {target_path}")
+        return
+    with open(target_path, "w", encoding="utf-8") as f:
+        f.write(updated)
+    print(f"Removed {shell} startup hook from {target_path}")
+
+
+def run_events_mode(opts: dict, today: date | None = None, now: datetime | None = None) -> int:
+    vault_dir = opts["vault"]
+    cur_now = now or datetime.now()
+    ref = today or cur_now.date()
+    days_window = opts["events_days"]
+    quiet = opts["quiet"]
+    use_color = sys.stdout.isatty()
+
+    if not os.path.isdir(vault_dir):
+        if not quiet:
+            print(f"No Markdown notes found in {vault_dir}.")
+        return 0
+
+    reported = 0
+    prune_dry = opts["dry_run"] or opts["no_prune"]
+    pruned = local_ai_kb.prune_expired_notes(
+        vault_dir=vault_dir,
+        today=ref,
+        dry_run=prune_dry,
+        clean_backlinks=not opts["no_backlinks"],
+    )
+    pruned_paths = {item["abs_path"] for item in pruned}
+    for item in pruned:
+        reported += 1
+        if opts["no_prune"]:
+            tag = f"[DELETE DUE {item['delete_after']}]"
+            tag_c = f"\033[1;31m{tag}\033[0m" if use_color else tag
+            detail = "past delete_after date"
+        elif opts["dry_run"]:
+            tag = f"[WOULD PRUNE {item['delete_after']}]"
+            tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+            detail = "auto-delete due"
+        else:
+            tag = f"[PRUNED {item['delete_after']}]"
+            tag_c = f"\033[1;35m{tag}\033[0m" if use_color else tag
+            detail = "auto-deleted"
+            if item.get("cleaned_backlinks"):
+                detail += f" (cleaned backlinks in: {', '.join(item['cleaned_backlinks'])})"
+        print(f"{tag_c} {item['rel_path']} — {detail}")
+
+    _, notes = scan_vault(vault_dir)
+    active_events: list[tuple[int, str, dict]] = []
+    review_items: list[tuple[int, str, dict]] = []
+
+    for n in notes:
+        if n["abs_path"] in pruned_paths:
+            continue
+        del_str = n.get("delete_after") or ""
+        if del_str:
+            try:
+                del_date = date.fromisoformat(del_str)
+                days_left = (del_date - ref).days
+                if 0 <= days_left <= days_window:
+                    active_events.append((days_left, n["rel_path"], n))
+                continue
+            except ValueError:
+                pass
+
+        exp_str = n.get("expires") or ""
+        if exp_str:
+            try:
+                exp_date = date.fromisoformat(exp_str)
+                days_left = (exp_date - ref).days
+                if days_left <= days_window:
+                    review_items.append((days_left, n["rel_path"], n))
+            except ValueError:
+                pass
+
+    active_events.sort(key=lambda item: (item[0], item[1]))
+    for days_left, _, n in active_events:
+        reported += 1
+        del_str = n["delete_after"]
+        reason = n.get("summary") or n.get("title") or ""
+        if days_left == 0:
+            tag = f"[EVENT TODAY {del_str}]"
+            tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+        elif days_left == 1:
+            tag = f"[EVENT tomorrow {del_str}]"
+            tag_c = f"\033[1;36m{tag}\033[0m" if use_color else tag
+        else:
+            tag = f"[EVENT in {days_left}d {del_str}]"
+            tag_c = f"\033[36m{tag}\033[0m" if use_color else tag
+        print(f"{tag_c} {n['rel_path']} — {reason}")
+
+    review_items.sort(key=lambda item: (item[0], item[1]))
+    for days_left, _, n in review_items:
+        reported += 1
+        exp_str = n["expires"]
+        reason = n.get("expiry_reason") or n.get("summary") or ""
+        if days_left < 0:
+            tag = f"[EXPIRED {exp_str}]"
+            tag_c = f"\033[1;31m{tag}\033[0m" if use_color else tag
+        elif days_left == 0:
+            tag = f"[EXPIRES TODAY {exp_str}]"
+            tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+        else:
+            tag = f"[EXPIRING in {days_left}d {exp_str}]"
+            tag_c = f"\033[1;33m{tag}\033[0m" if use_color else tag
+        print(f"{tag_c} {n['rel_path']} — {reason}")
+
+    surviving_count = len([n for n in notes if n["abs_path"] not in pruned_paths])
+    if not opts.get("no_diary_nudge") and surviving_count > 0 and not has_diary_entry_today(vault_dir, today=ref):
+        state = load_ainote_state()
+        diary_enabled, diary_after_str, (after_h, after_m) = local_ai_kb.get_diary_reminder_config(state)
+        is_after_time = (cur_now.hour, cur_now.minute) >= (after_h, after_m)
+        already_asked = state.get("last_diary_prompted_date") == ref.isoformat()
+        if diary_enabled and is_after_time and (not quiet or not already_asked):
+            reported += 1
+            tag = "[DIARY]"
+            tag_c = f"\033[1;32m{tag}\033[0m" if use_color else tag
+            print(
+                f"{tag_c} No entry for {ref.isoformat()} yet (after {diary_after_str}) — "
+                "run 'ainote --diary' to share your thoughts"
+            )
+            if quiet and not opts["dry_run"] and not already_asked:
+                state["last_diary_prompted_date"] = ref.isoformat()
+                save_ainote_state(state)
+
+    if not opts.get("no_review_nudge") and surviving_count >= REVIEW_MIN_NOTES:
+        state = load_ainote_state()
+        last_rev = str(state.get("last_review_date") or "").strip()
+        review_interval = int(opts.get("review_days") or DEFAULT_REVIEW_INTERVAL_DAYS)
+        review_due = False
+        age_msg = "never reviewed"
+        if not last_rev:
+            review_due = True
+        else:
+            try:
+                last_d = date.fromisoformat(last_rev)
+                delta = (ref - last_d).days
+                if delta >= review_interval:
+                    review_due = True
+                    age_msg = f"last reviewed {delta}d ago ({last_rev})"
+            except ValueError:
+                review_due = True
+        if review_due:
+            reported += 1
+            tag = "[REVIEW DUE]"
+            tag_c = f"\033[1;35m{tag}\033[0m" if use_color else tag
+            print(f"{tag_c} Vault deep-prune recommended ({age_msg}) — run 'ainote --review'")
+
+    if not opts.get("no_learn_nudge"):
+        learn_dir = resolve_learn_dir(vault_dir, opts.get("learn_dir"))
+        lessons = scan_learn_lessons(learn_dir, vault_dir=vault_dir)
+        if lessons:
+            completed = get_learn_progress(load_ainote_state(), learn_dir)
+            next_idx, next_lesson = get_next_unlocked_lesson(lessons, completed)
+            if next_lesson is not None:
+                done_cnt = sum(1 for ls in lessons if ls["rel_path"] in completed)
+                reported += 1
+                tag = "[LEARN]"
+                tag_c = f"\033[1;36m{tag}\033[0m" if use_color else tag
+                print(
+                    f"{tag_c} Next lesson: [{next_lesson['id']}] {next_lesson['vault_rel_path']} "
+                    f"({done_cnt}/{len(lessons)} done) — run 'ailearn'"
+                )
+
+    if reported == 0 and not quiet:
+        print("No active events or upcoming expirations.")
+    return reported
+
+
+def get_state_file_path() -> str:
+    return os.path.expanduser(os.environ.get("AINOTE_STATE_FILE") or "~/.cache/aisearch/ainote_state.json")
+
+
+def load_ainote_state() -> dict:
+    path = get_state_file_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ainote_state(state: dict) -> None:
+    path = get_state_file_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, sort_keys=True)
+            f.write("\n")
+    except OSError:
+        pass
+
+
+def parse_hhmm(raw: str) -> tuple[int, int] | None:
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(raw or ""))
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute
+
+
+def diary_note_relpath(today: date) -> str:
+    return os.path.join("diary", f"{today.isoformat()}.md")
+
+
+def has_diary_entry_today(vault_dir: str, today: date | None = None) -> bool:
+    ref = today or date.today()
+    abs_p = os.path.join(vault_dir, diary_note_relpath(ref))
+    try:
+        return os.path.isfile(abs_p) and os.path.getsize(abs_p) > 0
+    except OSError:
+        return False
+
+
+def prompt_diary_entry(today: date) -> str:
+    print(f"\nDaily Diary — {today.isoformat()} (press Enter to skip any prompt)", file=sys.stderr)
+    prompts = [
+        ("Thoughts", "  What happened today / what's on your mind? "),
+        ("Resources Used", "  What used your time, energy, focus, or money today? "),
+        ("Resources Grown", "  What grew your skills, health, career, or relationships today? "),
+        ("Follow-ups", "  Anything to remember or follow up on tomorrow? "),
+    ]
+    sections: list[str] = []
+    for heading, label in prompts:
+        try:
+            ans = input(label).strip()
+        except EOFError:
+            ans = ""
+        if ans:
+            sections.append(f"- **{heading}:** {ans}")
+    return "\n".join(sections)
+
+
+def run_diary_mode(opts: dict, today: date | None = None) -> None:
+    ref = today or date.today()
+    today_str = ref.isoformat()
+    vault_dir = opts["vault"]
+
+    thought = opts.get("thought", "").strip()
+    if not thought:
+        if sys.stdin.isatty():
+            thought = prompt_diary_entry(ref).strip()
+        if not thought:
+            print("Skipped (empty diary entry).")
+            return
+
+    _, all_notes = scan_vault(vault_dir)
+    tax_groups, tax_tags, tax_tag_groups, tax_hash = local_ai_kb.load_tag_taxonomy()
+    taxonomy = (tax_groups, tax_tags, tax_tag_groups)
+    tax_resources = local_ai_kb.load_resource_taxonomy() if not opts["no_resources"] else {}
+
+    base_url, models = local_ai_kb.ensure_server()
+    dec_model, dec_info = local_ai_kb.pick_decision_model(models, opts["decision_model"])
+    dec_status = ((dec_info or {}).get("status") or {}).get("value")
+    if dec_info is not None and dec_status != "loaded":
+        print(f"(loading {dec_model}...)", file=sys.stderr, flush=True)
+
+    cls = classify_clause_laya(
+        base_url,
+        dec_model,
+        thought,
+        taxonomy=taxonomy,
+        resources=tax_resources,
+        classify_resources=not opts["no_resources"],
+    )
+    if opts["verbose"]:
+        uses_dbg = [r["resource"] for r in cls.get("uses_resources") or []]
+        grows_dbg = [r["resource"] for r in cls.get("grows_resources") or []]
+        print(
+            f"[laya-diary] -> {cls['primary_tag']} ({cls['group']}, uses={uses_dbg}, grows={grows_dbg}) {cls['raw_scores']}",
+            file=sys.stderr,
+        )
+
+    rel_path = diary_note_relpath(ref)
+    abs_path = os.path.join(vault_dir, rel_path)
+    stem = today_str
+    title = opts["title"].strip() if opts.get("title") else f"Diary {today_str}"
+    summary = re.sub(r"\s+", " ", thought).strip()[:140]
+
+    uses_scored = cls.get("uses_resources") or []
+    grows_scored = cls.get("grows_resources") or []
+    uses_list = merge_tag_lists(
+        [r["resource"] for r in uses_scored if isinstance(r, dict) and r.get("resource")],
+        opts["extra_uses"],
+    )
+    grows_list = merge_tag_lists(
+        [r["resource"] for r in grows_scored if isinstance(r, dict) and r.get("resource")],
+        opts["extra_grows"],
+    )
+    resource_prefixed_tags = [f"uses:{r}" for r in uses_list] + [f"grows:{r}" for r in grows_list]
+
+    laya_tags = [{"tag": "diary", "score": 1.0}] + list(cls["tags"]) + [
+        {"tag": f"uses:{r['resource']}", "score": float(r.get("score", 1.0))}
+        for r in uses_scored
+        if isinstance(r, dict) and r.get("resource")
+    ] + [
+        {"tag": f"grows:{r['resource']}", "score": float(r.get("score", 1.0))}
+        for r in grows_scored
+        if isinstance(r, dict) and r.get("resource")
+    ]
+    all_tags = merge_tag_lists(
+        ["diary"],
+        [t["tag"] for t in cls["tags"]],
+        opts["extra_tags"],
+        resource_prefixed_tags,
+    )
+
+    _, _, links = find_local_match_and_links(
+        thought,
+        title,
+        cls["primary_tag"],
+        [n for n in all_notes if n["abs_path"] != abs_path],
+        force_new=True,
+        no_links=opts["no_links"],
+    )
+
+    validated = {
+        "action": "append" if os.path.isfile(abs_path) else "create",
+        "folder": "diary",
+        "rel_path": rel_path,
+        "abs_path": abs_path,
+        "stem": stem,
+        "title": title,
+        "summary": summary,
+        "body": thought,
+        "links": links,
+        "uses_resources": uses_list,
+        "grows_resources": grows_list,
+        "as_of": today_str,
+        "expires": "",
+        "delete_after": opts.get("delete_after") or "",
+        "expiry_reason": "",
+    }
+
+    if os.path.isfile(abs_path):
+        with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+            existing_raw = f.read()
+        time_label = datetime.now().strftime("%H:%M")
+        meta, body_old = local_ai_kb.parse_frontmatter(existing_raw)
+        existing_tags = local_ai_kb.extract_frontmatter_tags(existing_raw)
+        merged_tags = merge_tag_lists(existing_tags, all_tags)
+        meta["title"] = meta.get("title") or title
+        meta["group"] = meta.get("group") or "notes"
+        meta["tags"] = merged_tags
+        merged_uses = merge_tag_lists(local_ai_kb.extract_frontmatter_list(meta, "uses_resources"), uses_list)
+        if merged_uses:
+            meta["uses_resources"] = merged_uses
+        merged_grows = merge_tag_lists(local_ai_kb.extract_frontmatter_list(meta, "grows_resources"), grows_list)
+        if merged_grows:
+            meta["grows_resources"] = merged_grows
+        if not meta.get("created"):
+            meta["created"] = today_str
+        meta["updated"] = today_str
+        if validated["delete_after"]:
+            meta["delete_after"] = validated["delete_after"]
+
+        addition = f"\n\n### {time_label}\n\n{thought}"
+        body_stripped = body_old.strip()
+        rel_m = re.search(r"^##\s+Related\s*$", body_stripped, re.MULTILINE)
+        if rel_m:
+            new_body = f"{body_stripped[: rel_m.start()].rstrip()}{addition}\n\n{body_stripped[rel_m.start() :]}".strip()
+        else:
+            new_body = f"{body_stripped}{addition}".strip()
+        final_md = upsert_related_section(f"{render_frontmatter(meta)}\n\n{new_body}\n", links)
+        final_tags = merged_tags
+        verb = "Would append" if opts["dry_run"] else "Appended"
+    else:
+        final_md = build_new_note_markdown(validated, "notes", all_tags)
+        final_tags = all_tags
+        verb = "Would create" if opts["dry_run"] else "Created"
+
+    links_str = ", ".join(f"[[{lk['target']}]]" for lk in links) if links else "none"
+    tags_str = ", ".join(final_tags) if final_tags else "none"
+    print(f"{verb}: {rel_path}  [notes]  tags: {tags_str}  links: {links_str}")
+    if uses_list or grows_list:
+        res_parts = []
+        if uses_list:
+            res_parts.append(f"uses: {', '.join(uses_list)}")
+        if grows_list:
+            res_parts.append(f"grows: {', '.join(grows_list)}")
+        print(f"Resources: {' | '.join(res_parts)}")
+
+    if opts["dry_run"]:
+        print("\n--- Preview ---")
+        print(final_md, end="")
+        return
+
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    with open(abs_path, "w", encoding="utf-8") as f:
+        f.write(final_md)
+
+    backlinked_paths: list[tuple[str, str]] = []
+    if links and not opts["no_backlinks"]:
+        for lk in links:
+            try:
+                with open(lk["abs_path"], "r", encoding="utf-8", errors="replace") as f:
+                    orig = f.read()
+            except OSError:
+                continue
+            updated = upsert_related_section(orig, [{"target": stem, "reason": lk["reason"]}])
+            if updated != orig:
+                with open(lk["abs_path"], "w", encoding="utf-8") as f:
+                    f.write(updated)
+                backlinked_paths.append((lk["abs_path"], updated))
+                print(f"Backlink: {lk['rel_path']} -> [[{stem}]]")
+
+    if not opts["no_aitag"]:
+        conn = local_ai_kb.open_index_db(readonly=False)
+        try:
+            index_saved_note(conn, abs_path, final_md, tax_hash, "notes", 1.0, laya_tags, final_tags)
+            for b_abs, b_text in backlinked_paths:
+                refresh_backlinked_cache(conn, b_abs, b_text)
+            conn.commit()
+        finally:
+            conn.close()
+
+    if opts["edit"]:
+        editor = os.environ.get("EDITOR") or "nvim"
+        subprocess.run([editor, abs_path], check=False)
+
+
+def send_desktop_notification(title: str, body: str) -> str:
+    notify_send = shutil.which("notify-send")
+    if notify_send:
+        res = subprocess.run(
+            [notify_send, "-a", "ainote", "-u", "normal", title, body],
+            check=False,
+        )
+        if res.returncode == 0:
+            return "notify-send"
+    osascript = shutil.which("osascript")
+    if osascript:
+        esc_t = title.replace("\\", "\\\\").replace('"', '\\"')
+        esc_b = body.replace("\\", "\\\\").replace('"', '\\"')
+        res = subprocess.run(
+            [osascript, "-e", f'display notification "{esc_b}" with title "{esc_t}"'],
+            check=False,
+        )
+        if res.returncode == 0:
+            return "osascript"
+    print(f"{title}: {body}")
+    return "stdout"
+
+
+def run_diary_config_mode(opts: dict) -> None:
+    state = load_ainote_state()
+    enabled, after_str, _ = local_ai_kb.get_diary_reminder_config(state)
+    val = opts.get("diary_config_value")
+
+    if val is None:
+        status = f"enabled (once a day after {after_str})" if enabled else f"off (saved time: {after_str})"
+        print(f"Diary reminder: {status}")
+        return
+
+    low = val.strip().lower()
+    if low == "off":
+        if opts["dry_run"]:
+            print("Would turn off daily diary reminders.")
+            return
+        state["diary_enabled"] = False
+        save_ainote_state(state)
+        print("Diary reminders turned off.")
+        return
+
+    if low == "on":
+        if opts["dry_run"]:
+            print(f"Would enable daily diary reminders (after {after_str}).")
+            return
+        state["diary_enabled"] = True
+        save_ainote_state(state)
+        print(f"Diary reminders enabled (once a day after {after_str}).")
+        return
+
+    parsed = parse_hhmm(low)
+    assert parsed is not None
+    norm_time = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    if opts["dry_run"]:
+        print(f"Would set daily diary reminder to after {norm_time} (enabled).")
+        return
+    state["diary_enabled"] = True
+    state["diary_after"] = norm_time
+    save_ainote_state(state)
+    print(f"Diary reminders enabled (once a day after {norm_time}).")
+
+
+def run_notify_diary_mode(opts: dict, today: date | None = None, now: datetime | None = None) -> bool:
+    cur_now = now or datetime.now()
+    ref = today or cur_now.date()
+    today_str = ref.isoformat()
+    vault_dir = opts["vault"]
+
+    if not opts.get("force"):
+        state = load_ainote_state()
+        diary_enabled, diary_after_str, (after_h, after_m) = local_ai_kb.get_diary_reminder_config(state)
+        if not diary_enabled:
+            if opts["verbose"]:
+                print("Diary reminders are turned off; skipping notification.", file=sys.stderr)
+            return False
+        if (cur_now.hour, cur_now.minute) < (after_h, after_m):
+            if opts["verbose"]:
+                print(f"Before configured diary time ({diary_after_str}); skipping notification.", file=sys.stderr)
+            return False
+        if has_diary_entry_today(vault_dir, today=ref):
+            if opts["verbose"]:
+                print(f"Diary entry already exists for {today_str}; skipping notification.", file=sys.stderr)
+            return False
+        if state.get("last_diary_notified_date") == today_str:
+            if opts["verbose"]:
+                print(f"Already notified for {today_str}; skipping duplicate notification.", file=sys.stderr)
+            return False
+
+    title = "Daily Diary (ainote)"
+    body = f"Share your thoughts for {today_str} — run: ainote --diary"
+    if opts["dry_run"]:
+        print(f"Would notify: {title} — {body}")
+        return True
+
+    backend = send_desktop_notification(title, body)
+    state = load_ainote_state()
+    state["last_diary_notified_date"] = today_str
+    save_ainote_state(state)
+    if opts["verbose"]:
+        print(f"Sent diary reminder via {backend}.", file=sys.stderr)
+    return True
+
+
+def _resolve_systemd_user_dir() -> str:
+    xdg_cfg = os.path.expanduser(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"))
+    return os.path.join(xdg_cfg, "systemd", "user")
+
+
+def render_systemd_diary_units(exec_cmd: str, hour: int, minute: int) -> tuple[str, str]:
+    service = (
+        "[Unit]\n"
+        "Description=Daily ainote diary reminder notification\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"ExecStart={exec_cmd}\n"
+    )
+    timer = (
+        "[Unit]\n"
+        "Description=Daily ainote diary reminder timer\n"
+        "\n"
+        "[Timer]\n"
+        f"OnCalendar=*-*-* {hour:02d}:{minute:02d}:00\n"
+        "Persistent=true\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    return service, timer
+
+
+def run_install_diary_timer_mode(opts: dict) -> None:
+    state = load_ainote_state()
+    _, cfg_after, _ = local_ai_kb.get_diary_reminder_config(state)
+    chosen_time = opts["diary_timer_time"] or cfg_after
+    parsed = parse_hhmm(chosen_time)
+    assert parsed is not None
+    hour, minute = parsed
+
+    if not opts["dry_run"]:
+        state["diary_enabled"] = True
+        state["diary_after"] = f"{hour:02d}:{minute:02d}"
+        save_ainote_state(state)
+
+    ainote_bin = shutil.which("ainote") or os.path.abspath(__file__)
+    exec_parts = [shlex.quote(ainote_bin), "--notify-diary"]
+    if opts.get("vault_explicit"):
+        exec_parts.extend(["--vault", shlex.quote(os.path.expanduser(opts["vault_explicit"]))])
+    exec_cmd = " ".join(exec_parts)
+
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        print("No systemd/systemctl detected. Add this crontab entry instead:")
+        print(f"  {minute} {hour} * * * {exec_cmd}")
+        return
+
+    unit_dir = _resolve_systemd_user_dir()
+    service_path = os.path.join(unit_dir, "ainote-diary.service")
+    timer_path = os.path.join(unit_dir, "ainote-diary.timer")
+    service_txt, timer_txt = render_systemd_diary_units(exec_cmd, hour, minute)
+
+    if opts["dry_run"]:
+        print(f"Would write {service_path}:\n{service_txt}")
+        print(f"Would write {timer_path}:\n{timer_txt}")
+        print("Would run: systemctl --user daemon-reload && systemctl --user enable --now ainote-diary.timer")
+        return
+
+    os.makedirs(unit_dir, exist_ok=True)
+    with open(service_path, "w", encoding="utf-8") as f:
+        f.write(service_txt)
+    with open(timer_path, "w", encoding="utf-8") as f:
+        f.write(timer_txt)
+
+    subprocess.run([systemctl, "--user", "daemon-reload"], check=False)
+    res = subprocess.run([systemctl, "--user", "enable", "--now", "ainote-diary.timer"], check=False)
+    if res.returncode == 0:
+        print(f"Installed & enabled daily diary timer ({hour:02d}:{minute:02d}) at {timer_path}")
+    else:
+        print(
+            f"Wrote {service_path} and {timer_path}, but 'systemctl --user enable --now ainote-diary.timer' returned {res.returncode}.",
+            file=sys.stderr,
+        )
+
+
+def run_uninstall_diary_timer_mode(opts: dict) -> None:
+    unit_dir = _resolve_systemd_user_dir()
+    service_path = os.path.join(unit_dir, "ainote-diary.service")
+    timer_path = os.path.join(unit_dir, "ainote-diary.timer")
+    systemctl = shutil.which("systemctl")
+
+    if not os.path.isfile(service_path) and not os.path.isfile(timer_path):
+        print(f"No ainote diary systemd timer found in {unit_dir}.")
+        return
+
+    if opts["dry_run"]:
+        print(f"Would disable ainote-diary.timer and remove {service_path} and {timer_path}")
+        return
+
+    if systemctl:
+        subprocess.run([systemctl, "--user", "disable", "--now", "ainote-diary.timer"], check=False)
+    for p in (timer_path, service_path):
+        if os.path.isfile(p):
+            os.remove(p)
+    if systemctl:
+        subprocess.run([systemctl, "--user", "daemon-reload"], check=False)
+    print(f"Removed daily diary timer from {unit_dir}")
+
+
+def build_vault_review_prompt(
+    vault_dir: str,
+    notes: list[dict],
+    today: date,
+    resources: dict[str, str],
+) -> str:
+    today_str = today.isoformat()
+    res_list = ", ".join(resources.keys()) if resources else "time, money, energy, focus, health, knowledge, skills, relationships, career, network, equipment"
+
+    inv_lines: list[str] = []
+    for n in notes[:150]:
+        bits = [f"tags=[{', '.join(n['tags'])}]"]
+        if n.get("uses_resources"):
+            bits.append(f"uses=[{', '.join(n['uses_resources'])}]")
+        if n.get("grows_resources"):
+            bits.append(f"grows=[{', '.join(n['grows_resources'])}]")
+        if n.get("delete_after"):
+            bits.append(f"delete_after={n['delete_after']}")
+        if n.get("expires"):
+            bits.append(f"expires={n['expires']}")
+        if n.get("updated"):
+            bits.append(f"updated={n['updated']}")
+        summary = (n.get("summary") or "").replace("\n", " ")[:120]
+        inv_lines.append(f"- `{n['rel_path']}` ({'; '.join(bits)}): {summary}")
+
+    extra_note = f"\n(...and {len(notes) - 150} more notes in {vault_dir})" if len(notes) > 150 else ""
+    inventory = "\n".join(inv_lines) + extra_note if inv_lines else "(vault is empty)"
+
+    return (
+        f"You are auditing and gardening my personal Obsidian/ainote vault at `{vault_dir}`.\n"
+        f"Today's date is {today_str}. Total notes: {len(notes)}.\n\n"
+        f"Predefined resources taxonomy: {res_list}\n\n"
+        "Please review the notes (read files directly inside the vault as needed) and audit for:\n"
+        "1. **Expired / obsolete notes & past events**: events whose date has passed, completed todos, or outdated temporary notes that should be deleted or given a `delete_after: YYYY-MM-DD` frontmatter field.\n"
+        "2. **Duplicates & overlap**: notes covering the same topic that should be consolidated/merged.\n"
+        "3. **Contradictions & stale facts**: conflicting info across notes or stale `expires:` facts that should be updated into durable facts.\n"
+        "4. **Tags & resource tagging (`uses_resources` / `grows_resources`)**: under-tagged notes or active/project/diary notes missing `uses_resources`, `grows_resources`, and matching `uses:<res>` / `grows:<res>` tags.\n"
+        "5. **Broken or missing `[[wikilinks]]`**: dangling links or high-value missing links.\n\n"
+        "Safety rules:\n"
+        "- Present a concise, numbered cleanup plan grouped by action (Delete, Merge, Update/Retag, Add delete_after) and **ask for my confirmation before modifying or deleting any note**.\n"
+        "- When deleting notes after approval, use `ainote --delete <relpath> --yes` so `~/.cache/aisearch/index.sqlite` and `## Related` backlinks stay clean.\n\n"
+        f"Current vault inventory:\n{inventory}\n"
+    )
+
+
+def resolve_review_agent(requested: str) -> tuple[str, str]:
+    req = (requested or "auto").strip().lower()
+    if req == "local":
+        return "local", ""
+    if req != "auto":
+        found = shutil.which(req)
+        if not found:
+            print(f"Error: requested review agent '{req}' was not found on PATH.", file=sys.stderr)
+            sys.exit(1)
+        return req, found
+    for cand in ("agy", "claude", "opencode"):
+        found = shutil.which(cand)
+        if found:
+            return cand, found
+    return "local", ""
+
+
+def build_review_agent_cmd(agent_name: str, agent_bin: str, vault_dir: str, prompt: str) -> list[str]:
+    if agent_name == "agy":
+        return [agent_bin, "--add-dir", vault_dir, "--prompt-interactive", prompt]
+    if agent_name == "claude":
+        return [agent_bin, "--add-dir", vault_dir, prompt]
+    if agent_name == "opencode":
+        return [agent_bin, vault_dir, "--prompt", prompt]
+    raise ValueError(f"No CLI command for agent: {agent_name}")
+
+
+def run_review_mode(opts: dict, today: date | None = None) -> None:
+    ref = today or date.today()
+    today_str = ref.isoformat()
+    vault_dir = opts["vault"]
+
+    if opts.get("mark_reviewed"):
+        if opts["dry_run"]:
+            print(f"Would mark vault as reviewed on {today_str}.")
+            return
+        state = load_ainote_state()
+        state["last_review_date"] = today_str
+        state["last_review_agent"] = "manual"
+        save_ainote_state(state)
+        print(f"Marked vault as reviewed on {today_str}.")
+        return
+
+    _, notes = scan_vault(vault_dir)
+    if not notes:
+        print(f"No Markdown notes found in {vault_dir}.")
+        return
+
+    resources = local_ai_kb.load_resource_taxonomy()
+    prompt = build_vault_review_prompt(vault_dir, notes, ref, resources)
+
+    if opts.get("print_prompt"):
+        print(prompt, end="")
+        return
+
+    agent_name, agent_bin = resolve_review_agent(opts.get("review_agent") or "auto")
+
+    if agent_name == "local":
+        if opts["dry_run"]:
+            print("Would run local text LLM vault review with prompt:\n")
+            print(prompt, end="")
+            return
+        base_url, models = local_ai_kb.ensure_server()
+        text_model, tm_info = local_ai_kb.pick_best_text_model(models, opts["model"])
+        tm_status = ((tm_info or {}).get("status") or {}).get("value")
+        if tm_info is not None and tm_status != "loaded":
+            print(f"(loading {text_model}...)", file=sys.stderr, flush=True)
+        report = chat_json(
+            base_url,
+            text_model,
+            "You are a careful personal knowledge-base gardener. Return a concise Markdown cleanup plan.",
+            prompt,
+            max_tokens=1400,
+        )
+        print(report)
+        state = load_ainote_state()
+        state["last_review_date"] = today_str
+        state["last_review_agent"] = f"local:{text_model}"
+        save_ainote_state(state)
+        return
+
+    cmd = build_review_agent_cmd(agent_name, agent_bin, vault_dir, prompt)
+    if opts["dry_run"]:
+        print(f"Would launch {agent_name}: {' '.join(shlex.quote(c) for c in cmd[:-1])} <review_prompt>")
+        print("\n--- Review Prompt ---")
+        print(prompt, end="")
+        return
+
+    print(f"Launching {agent_name} to review {len(notes)} notes in {vault_dir}...", file=sys.stderr)
+    res = subprocess.run(cmd, check=False)
+    if res.returncode == 0:
+        state = load_ainote_state()
+        state["last_review_date"] = today_str
+        state["last_review_agent"] = agent_name
+        save_ainote_state(state)
+    else:
+        sys.exit(res.returncode)
+
+
+resolve_learn_dir = local_ai_kb.resolve_learn_dir
+strip_quiz_section = local_ai_kb.strip_quiz_section
+parse_lesson_quiz = local_ai_kb.parse_lesson_quiz
+render_quiz_markdown = local_ai_kb.render_quiz_markdown
+scan_learn_lessons = local_ai_kb.scan_learn_lessons
+get_learn_progress = local_ai_kb.get_learn_progress
+save_learn_completion = local_ai_kb.save_learn_completion
+reset_learn_progress = local_ai_kb.reset_learn_progress
+get_next_unlocked_lesson = local_ai_kb.get_next_unlocked_lesson
+convert_md_to_pdf = local_ai_kb.convert_md_to_pdf
+grade_mcq_input = local_ai_kb.grade_mcq_input
+run_interactive_quiz = local_ai_kb.run_interactive_quiz
+
+
+def open_lesson_in_viewer(lesson: dict, viewer: str = "auto") -> str:
+    return local_ai_kb.open_lesson_in_viewer(lesson, viewer=viewer)
+
+
+def generate_quiz_with_llm(lesson: dict, opts: dict) -> list[dict]:
+    return local_ai_kb.generate_quiz_with_llm(lesson, model_override=opts.get("model"))
+
+
+def run_learn_mode(opts: dict, today: date | None = None) -> None:
+    local_ai_kb.run_learn_session(
+        vault_dir=opts["vault"],
+        learn_dir_override=opts.get("learn_dir"),
+        target=opts.get("learn_target"),
+        list_only=opts.get("list_mode", False),
+        reset=opts.get("learn_reset", False),
+        viewer=opts.get("learn_viewer", "auto"),
+        quiz_only=opts.get("quiz_only", False),
+        write_quiz=opts.get("write", False),
+        dry_run=opts.get("dry_run", False),
+        model_override=opts.get("model"),
+        today=today,
+        open_viewer_fn=open_lesson_in_viewer,
+        generate_quiz_fn=lambda ls: generate_quiz_with_llm(ls, opts),
+    )
+
 def handle_expiring_item(
     item: dict,
     opts: dict,
@@ -1557,15 +3251,108 @@ def handle_expiring_item(
     dec_model: str,
     today: date,
     taxonomy: tuple[dict[str, str], dict[str, str], dict[str, str]] | None = None,
+    resources: dict[str, str] | None = None,
 ) -> dict | None:
     today_str = today.isoformat()
+
+    if opts.get("delete_after"):
+        item["as_of"] = today_str
+        item["expires"] = ""
+        item["expiry_reason"] = ""
+        item["delete_after"] = opts["delete_after"]
+        return item
+
+    detected_until = str(item.get("detected_until") or "").strip()
+    detected_phrase = str(item.get("detected_until_phrase") or "").strip()
+    if not detected_until:
+        det_d, det_p = local_ai_kb.extract_until_date(item["text"], today=today)
+        if det_d:
+            detected_until, detected_phrase = det_d, det_p
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
+
+    if detected_until:
+        if interactive:
+            phrase_hint = f'"{detected_phrase}" -> ' if detected_phrase else ""
+            print(
+                f"\n\033[1;33mTemporary event/end date detected\033[0m ({phrase_hint}{detected_until}): "
+                f"\"{item['text']}\"",
+                file=sys.stderr,
+            )
+            choice = (
+                input(
+                    f"  [a]uto-delete after {detected_until}, [c]hange delete date, "
+                    f"[d]ate-stamp only (keep), [r]ewrite, [s]kip [a]: "
+                )
+                .strip()
+                .lower()
+                or "a"
+            )
+            if choice == "s":
+                return None
+            if choice == "a":
+                item["as_of"] = today_str
+                item["expires"] = ""
+                item["expiry_reason"] = ""
+                item["delete_after"] = detected_until
+                return item
+            if choice == "c":
+                raw_custom = input("  Enter delete-after date (YYYY-MM-DD, 7d, 2w, Jan 15, Friday): ").strip()
+                parsed_custom = local_ai_kb.parse_date_spec(raw_custom, today=today)
+                chosen_date = parsed_custom.isoformat() if parsed_custom is not None else detected_until
+                if parsed_custom is None and raw_custom:
+                    print(
+                        f"  Warning: could not parse '{raw_custom}'; using {detected_until}.",
+                        file=sys.stderr,
+                    )
+                item["as_of"] = today_str
+                item["expires"] = ""
+                item["expiry_reason"] = ""
+                item["delete_after"] = chosen_date
+                return item
+            if choice == "r":
+                rewritten = input("  Enter durable replacement: ").strip()
+                if rewritten:
+                    re_cls = classify_clause_laya(
+                        base_url,
+                        dec_model,
+                        rewritten,
+                        taxonomy=taxonomy,
+                        resources=resources,
+                        classify_resources=not opts.get("no_resources", False),
+                    )
+                    re_cls["as_of"] = ""
+                    re_cls["delete_after"] = ""
+                    if re_cls["is_expiring"]:
+                        re_cls["expires"] = default_expiry_date(rewritten, today)
+                        re_cls["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
+                        re_cls["as_of"] = today_str
+                    else:
+                        re_cls["expires"] = ""
+                        re_cls["expiry_reason"] = ""
+                    return re_cls
+            # choice == "d": keep as review-only date-stamped note
+            if f"(as of {today_str})" not in item["text"]:
+                item["text"] = f"{item['text'].rstrip()} (as of {today_str})"
+            item["as_of"] = today_str
+            item["expires"] = detected_until
+            item["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
+            item["delete_after"] = ""
+            return item
+
+        item["as_of"] = today_str
+        item["expires"] = ""
+        item["expiry_reason"] = ""
+        item["delete_after"] = detected_until
+        return item
+
     if not item["is_expiring"]:
         item["as_of"] = ""
         item["expires"] = ""
         item["expiry_reason"] = ""
+        item["delete_after"] = ""
         return item
 
-    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
     if interactive:
         print(
             f"\n\033[1;33mTime-sensitive fact detected\033[0m (confidence {item['exp_score']:.2f}): "
@@ -1573,15 +3360,33 @@ def handle_expiring_item(
             file=sys.stderr,
         )
         choice = input(
-            f"  [r]ewrite to durable fact, [d]ate-stamp (as of {today_str}), [s]kip [d]: "
+            f"  [r]ewrite to durable fact, [d]ate-stamp (as of {today_str}), [a]uto-delete after date, [s]kip [d]: "
         ).strip().lower()
         if choice == "s":
             return None
+        if choice == "a":
+            raw_del = input("  Enter delete-after date (YYYY-MM-DD, 7d, 2w, Jan 15, Friday): ").strip()
+            parsed_del = local_ai_kb.parse_date_spec(raw_del, today=today)
+            if parsed_del is not None:
+                item["as_of"] = today_str
+                item["expires"] = ""
+                item["expiry_reason"] = ""
+                item["delete_after"] = parsed_del.isoformat()
+                return item
+            print("  Warning: invalid date; falling back to date-stamp.", file=sys.stderr)
         if choice == "r":
             rewritten = input("  Enter durable replacement: ").strip()
             if rewritten:
-                re_cls = classify_clause_laya(base_url, dec_model, rewritten, taxonomy=taxonomy)
+                re_cls = classify_clause_laya(
+                    base_url,
+                    dec_model,
+                    rewritten,
+                    taxonomy=taxonomy,
+                    resources=resources,
+                    classify_resources=not opts.get("no_resources", False),
+                )
                 re_cls["as_of"] = ""
+                re_cls["delete_after"] = ""
                 if re_cls["is_expiring"]:
                     re_cls["expires"] = default_expiry_date(rewritten, today)
                     re_cls["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
@@ -1597,6 +3402,7 @@ def handle_expiring_item(
     item["as_of"] = today_str
     item["expires"] = exp_date
     item["expiry_reason"] = "Detected time-sensitive fact; review or replace with a durable date."
+    item["delete_after"] = ""
     return item
 
 
@@ -1605,6 +3411,61 @@ def main() -> None:
         opts = parse_args(sys.argv[1:])
         vault_dir = opts["vault"]
 
+        if opts["shell_init_mode"]:
+            run_shell_init_mode(opts)
+            return
+        if opts["install_hook_mode"]:
+            run_install_hook_mode(opts)
+            return
+        if opts["uninstall_hook_mode"]:
+            run_uninstall_hook_mode(opts)
+            return
+        if opts["install_diary_timer_mode"]:
+            run_install_diary_timer_mode(opts)
+            return
+        if opts["uninstall_diary_timer_mode"]:
+            run_uninstall_diary_timer_mode(opts)
+            return
+        if opts["diary_config_mode"]:
+            run_diary_config_mode(opts)
+            return
+        if opts["notify_diary_mode"]:
+            run_notify_diary_mode(opts)
+            return
+        if opts["events_mode"]:
+            run_events_mode(opts)
+            return
+        if opts["review_mode"]:
+            run_review_mode(opts)
+            return
+        if opts["learn_mode"]:
+            run_learn_mode(opts)
+            return
+
+        if opts["prune_mode"] and not opts["check_expiry_mode"]:
+            run_prune_mode(opts)
+            return
+
+        if not opts["dry_run"] and not (opts["check_expiry_mode"] and opts["prune_mode"]):
+            lazy_pruned = local_ai_kb.prune_expired_notes(
+                vault_dir=vault_dir,
+                dry_run=False,
+                clean_backlinks=not opts["no_backlinks"],
+            )
+            if lazy_pruned:
+                names = ", ".join(p["rel_path"] for p in lazy_pruned)
+                print(
+                    f"(auto-deleted {len(lazy_pruned)} expired note(s): {names})",
+                    file=sys.stderr,
+                )
+
+        if opts["diary_mode"]:
+            run_diary_mode(opts)
+            return
+
+        if opts["delete_targets"]:
+            run_delete_mode(opts)
+            return
         if opts["list_mode"]:
             run_list_mode(vault_dir)
             return
@@ -1612,12 +3473,15 @@ def main() -> None:
             run_link_mode(opts)
             return
         if opts["check_expiry_mode"]:
+            if opts["prune_mode"]:
+                run_prune_mode(opts)
             run_check_expiry_mode(opts)
             return
 
         _, all_notes = scan_vault(vault_dir)
         tax_groups, tax_tags, tax_tag_groups, tax_hash = local_ai_kb.load_tag_taxonomy()
         taxonomy = (tax_groups, tax_tags, tax_tag_groups)
+        tax_resources = local_ai_kb.load_resource_taxonomy() if not opts["no_resources"] else {}
 
         base_url, models = local_ai_kb.ensure_server()
         dec_model, dec_info = local_ai_kb.pick_decision_model(models, opts["decision_model"])
@@ -1637,17 +3501,33 @@ def main() -> None:
         else:
             clauses = split_into_clauses(opts["thought"])
 
+        today = date.today()
         classified = []
         for cl in clauses:
-            res = classify_clause_laya(base_url, dec_model, cl, taxonomy=taxonomy)
+            res = classify_clause_laya(
+                base_url,
+                dec_model,
+                cl,
+                taxonomy=taxonomy,
+                resources=tax_resources,
+                classify_resources=not opts["no_resources"],
+            )
+            det_until, det_phrase = local_ai_kb.extract_until_date(cl, today=today)
+            res["detected_until"] = det_until or ""
+            res["detected_until_phrase"] = det_phrase
             if opts["verbose"]:
+                del_dbg = f", until={det_until}" if det_until else ""
+                uses_dbg = [r["resource"] for r in res.get("uses_resources") or []]
+                grows_dbg = [r["resource"] for r in res.get("grows_resources") or []]
+                res_dbg = f", uses={uses_dbg}, grows={grows_dbg}" if (uses_dbg or grows_dbg) else ""
                 print(
-                    f"[laya] '{cl[:50]}' -> {res['primary_tag']} ({res['group']}, exp={res['exp_score']}) {res['raw_scores']}",
+                    f"[laya] '{cl[:50]}' -> {res['primary_tag']} ({res['group']}, exp={res['exp_score']}{del_dbg}{res_dbg}) {res['raw_scores']}",
                     file=sys.stderr,
                 )
             classified.append(res)
 
         if opts["no_split"] or opts["append"]:
+            det_until, det_phrase = local_ai_kb.extract_until_date(opts["thought"], today=today)
             grouped_items = [
                 {
                     "text": opts["thought"].strip(),
@@ -1656,24 +3536,36 @@ def main() -> None:
                     "group_conf": classified[0]["group_conf"],
                     "folder": classified[0]["folder"],
                     "tags": classified[0]["tags"],
+                    "uses_resources": classified[0].get("uses_resources") or [],
+                    "grows_resources": classified[0].get("grows_resources") or [],
                     "is_expiring": any(c["is_expiring"] for c in classified),
                     "exp_score": max(c["exp_score"] for c in classified),
+                    "detected_until": det_until or "",
+                    "detected_until_phrase": det_phrase,
                 }
             ]
         else:
             grouped_items = group_classified_clauses(classified)
 
-        today = date.today()
         conn = None if (opts["no_aitag"] or opts["dry_run"]) else local_ai_kb.open_index_db(readonly=False)
         last_saved_abs: str | None = None
 
         try:
             for item in grouped_items:
-                processed = handle_expiring_item(item, opts, base_url, dec_model, today, taxonomy=taxonomy)
+                processed = handle_expiring_item(
+                    item,
+                    opts,
+                    base_url,
+                    dec_model,
+                    today,
+                    taxonomy=taxonomy,
+                    resources=tax_resources,
+                )
                 if processed is None:
                     print("Skipped.")
                     continue
 
+                is_temp_note = bool(processed.get("delete_after"))
                 folder = sanitize_folder(opts["folder"] if opts["folder"] is not None else processed["folder"])
                 title = derive_title(processed["text"], processed["primary_tag"], opts["title"])
                 body = processed["text"]
@@ -1704,14 +3596,21 @@ def main() -> None:
                     if not matched:
                         print(f"Error: --append target not found in vault: {opts['append']}", file=sys.stderr)
                         sys.exit(1)
+                    if is_temp_note and not matched.get("delete_after"):
+                        print(
+                            f"Warning: setting delete_after={processed['delete_after']} on existing note "
+                            f"{matched['rel_path']}; the entire note will auto-delete after that date.",
+                            file=sys.stderr,
+                        )
                     action, target_note, links = "append", matched, []
                 else:
                     conflict_decision = None
-                    if not opts["force_new"] and not opts["no_conflict_check"] and all_notes:
+                    conflict_pool = [n for n in all_notes if n.get("delete_after")] if is_temp_note else all_notes
+                    if not opts["force_new"] and not opts["no_conflict_check"] and conflict_pool:
                         candidates = find_conflict_candidates(
                             processed["text"],
                             [t["tag"] for t in processed["tags"]],
-                            all_notes,
+                            conflict_pool,
                             item_group=processed["group"],
                         )
                         if candidates:
@@ -1725,6 +3624,25 @@ def main() -> None:
                         c_act = conflict_decision["action"]
                         if c_act == "skip":
                             print("Skipped.")
+                            continue
+                        if c_act == "delete_note" and conflict_decision["target_note"] is not None:
+                            del_note = conflict_decision["target_note"]
+                            del_res = local_ai_kb.delete_note_file(
+                                del_note["abs_path"],
+                                vault_dir,
+                                conn=conn,
+                                clean_backlinks=not opts["no_backlinks"],
+                                dry_run=opts["dry_run"],
+                            )
+                            if conn is not None and not opts["dry_run"]:
+                                conn.commit()
+                            verb = "Would delete" if opts["dry_run"] else "Deleted"
+                            extra = ""
+                            if del_res.get("cleaned_backlinks"):
+                                extra = f" (cleaned backlinks in: {', '.join(del_res['cleaned_backlinks'])})"
+                            print(f"{verb}: {del_res['rel_path']}{extra}")
+                            if not opts["dry_run"]:
+                                all_notes = [n for n in all_notes if n["abs_path"] != del_note["abs_path"]]
                             continue
                         if c_act == "edit" and conflict_decision["target_note"] is not None:
                             edit_note = conflict_decision["target_note"]
@@ -1759,7 +3677,7 @@ def main() -> None:
                             title,
                             processed["primary_tag"],
                             all_notes,
-                            opts["force_new"],
+                            opts["force_new"] or is_temp_note,
                             opts["no_links"],
                         )
 
@@ -1772,7 +3690,7 @@ def main() -> None:
                     rel_path = os.path.join(folder, f"{stem}.md") if folder else f"{stem}.md"
                     abs_path = os.path.join(vault_dir, rel_path)
                     if os.path.exists(abs_path):
-                        if opts["force_new"]:
+                        if opts["force_new"] or is_temp_note:
                             idx = 2
                             while True:
                                 cand_stem = f"{stem}-{idx}"
@@ -1785,6 +3703,18 @@ def main() -> None:
                         else:
                             action = "append"
 
+                uses_scored = processed.get("uses_resources") or []
+                grows_scored = processed.get("grows_resources") or []
+                uses_list = merge_tag_lists(
+                    [r["resource"] for r in uses_scored if isinstance(r, dict) and r.get("resource")],
+                    opts["extra_uses"],
+                )
+                grows_list = merge_tag_lists(
+                    [r["resource"] for r in grows_scored if isinstance(r, dict) and r.get("resource")],
+                    opts["extra_grows"],
+                )
+                resource_prefixed_tags = [f"uses:{r}" for r in uses_list] + [f"grows:{r}" for r in grows_list]
+
                 validated = {
                     "action": action,
                     "folder": folder,
@@ -1795,13 +3725,28 @@ def main() -> None:
                     "summary": summary,
                     "body": body,
                     "links": links,
+                    "uses_resources": uses_list,
+                    "grows_resources": grows_list,
                     "as_of": processed.get("as_of", ""),
                     "expires": processed.get("expires", ""),
+                    "delete_after": processed.get("delete_after", ""),
                     "expiry_reason": processed.get("expiry_reason", ""),
                 }
 
-                laya_tags = processed["tags"]
-                all_tags = merge_tag_lists([t["tag"] for t in laya_tags], opts["extra_tags"])
+                laya_tags = list(processed["tags"]) + [
+                    {"tag": f"uses:{r['resource']}", "score": float(r.get("score", 1.0))}
+                    for r in uses_scored
+                    if isinstance(r, dict) and r.get("resource")
+                ] + [
+                    {"tag": f"grows:{r['resource']}", "score": float(r.get("score", 1.0))}
+                    for r in grows_scored
+                    if isinstance(r, dict) and r.get("resource")
+                ]
+                all_tags = merge_tag_lists(
+                    [t["tag"] for t in processed["tags"]],
+                    opts["extra_tags"],
+                    resource_prefixed_tags,
+                )
 
                 if action == "replace" and os.path.isfile(abs_path):
                     with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
@@ -1820,6 +3765,31 @@ def main() -> None:
                     final_meta, _ = local_ai_kb.parse_frontmatter(final_md)
                     final_group = str(final_meta.get("group") or processed["group"])
                     if is_empty_body:
+                        interactive = (
+                            sys.stdin.isatty() and sys.stdout.isatty() and not opts["yes"] and not opts["dry_run"]
+                        )
+                        if interactive:
+                            ans = (
+                                input(f"  Note {rel_path} has no remaining body lines. Delete note file? [Y/n]: ")
+                                .strip()
+                                .lower()
+                            )
+                            if ans in ("", "y", "yes"):
+                                del_res = local_ai_kb.delete_note_file(
+                                    abs_path,
+                                    vault_dir,
+                                    conn=conn,
+                                    clean_backlinks=not opts["no_backlinks"],
+                                    dry_run=False,
+                                )
+                                if conn is not None:
+                                    conn.commit()
+                                extra = ""
+                                if del_res.get("cleaned_backlinks"):
+                                    extra = f" (cleaned backlinks in: {', '.join(del_res['cleaned_backlinks'])})"
+                                print(f"Deleted: {del_res['rel_path']}{extra}")
+                                all_notes = [n for n in all_notes if n["abs_path"] != abs_path]
+                                continue
                         print(f"Note: {rel_path} has no remaining body lines after removal.", file=sys.stderr)
                 elif action == "append" and os.path.isfile(abs_path):
                     with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
@@ -1848,7 +3818,16 @@ def main() -> None:
                 links_str = ", ".join(f"[[{lk['target']}]]" for lk in links) if links else "none"
                 tags_str = ", ".join(final_tags) if final_tags else "none"
                 print(f"{verb}: {rel_path}  [{final_group}]  tags: {tags_str}  links: {links_str}")
-                if validated["expires"]:
+                if uses_list or grows_list:
+                    res_parts = []
+                    if uses_list:
+                        res_parts.append(f"uses: {', '.join(uses_list)}")
+                    if grows_list:
+                        res_parts.append(f"grows: {', '.join(grows_list)}")
+                    print(f"Resources: {' | '.join(res_parts)}")
+                if validated["delete_after"]:
+                    print(f"Auto-delete after: {validated['delete_after']}")
+                elif validated["expires"]:
                     print(f"Time-sensitive (review by {validated['expires']}): {validated['expiry_reason']}")
 
                 if opts["dry_run"]:
@@ -1901,6 +3880,7 @@ def main() -> None:
                     "group": final_group,
                     "tags": final_tags,
                     "summary": summary,
+                    "delete_after": validated["delete_after"],
                     "body": body,
                     "raw": final_md,
                 }

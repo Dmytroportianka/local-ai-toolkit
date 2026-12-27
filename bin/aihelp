@@ -180,8 +180,8 @@ def main() -> None:
                 ["aicmd", "Text LLM", "Plain English -> runnable shell command with [r]un/[c]opy/[e]dit/[?]explain/[a]refine"],
                 ["aitag", "Laya (dec)", "Tag & group files/PDFs into SQLite + xattrs (--dry-run, --find, --list, --clear)"],
                 ["aisearch", "Text LLM", "Agentic search across PDFs/docs/notes (-d, -k, --tag, --group, --reindex)"],
-                ["ailearn", "Text LLM", "Learn CLI binaries/history into ~/.config/ai-knowledge/tools/*.md (--sync, --from-history)"],
-                ["ainote", "Laya (dec)", "Capture thoughts into notes/Obsidian with split topics, tags, [[links]] & expiry (--check-expiry, --list)"],
+                ["ailearn", "Text LLM", "Study learn/ topics one-by-one in tdf/glow with gated quizzes (ailearn [id|topic]), or generate CLI tool cards (--sync, --from-history)"],
+                ["ainote", "Laya (dec)", "Capture thoughts/diary into notes/Obsidian with aggressive tags, uses/grows resources, [[links]], auto-delete, events, learn quizzes & agy review (--until, --diary, --learn, --events, --review)"],
                 ["opencode-local", "Text LLM", "Offline/zero-cost OpenCode session locked to local llama.cpp"],
                 ["aihelp", "(instant)", "Show this cheat sheet + live server/index status (-s for status only)"],
             ],
@@ -202,9 +202,16 @@ def main() -> None:
         print("  aisearch -d ~/Documents driver license         # agentic search (uses tags + reads PDFs)")
         print("  ai --tag tax what was my 2025 dividend total   # answer directly from tagged files")
         print("  ai --tag how old am I?                         # auto-detect tag via Laya and answer from tagged files")
-        print("  ailearn --from-history 10                      # generate tool cards from recent shell commands")
+        print("  ailearn                                        # list learning topics & lessons with IDs and progress")
+        print("  ailearn 1 --viewer tdf                         # study lesson 1 in tdf/glow and take quiz to unlock next")
+        print("  ailearn --from-history 10                      # generate CLI tool cards from recent shell commands")
         print("  ainote \"my keyboard type is dasbob\"            # save thought to notes/Obsidian with tags & links")
+        print("  ainote --until 2027-01-15 \"on vacation\"        # save temporary note that auto-deletes after date")
+        print("  ainote --diary / ainote --diary-config 20:00   # daily diary & configurable after-8pm reminder (or 'off')")
+        print("  ainote --events / ainote --install-hook        # check upcoming events & install fish/bash/zsh startup hook")
+        print("  ainote --review [--agent agy]                  # periodic deep vault review/prune with agy or stronger model")
         print("  ainote --check-expiry                          # audit notes for expired or time-sensitive facts")
+        print("  ainote --prune / ainote --delete <note>        # prune due auto-delete notes or delete a note")
         print()
 
     print(c("=== What Needs Reindexing ===", "1;36", use_color))
