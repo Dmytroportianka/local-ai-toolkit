@@ -224,6 +224,142 @@
       white-space: nowrap;
     }
 
+    .tool-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tool-tab {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      font-weight: 600;
+      padding: 9px 15px;
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease, transform 0.12s ease;
+    }
+    .tool-tab:hover {
+      color: var(--text);
+      border-color: rgba(56, 189, 248, 0.55);
+      transform: translateY(-1px);
+    }
+    .tool-tab[aria-selected="true"] {
+      background: linear-gradient(135deg, rgba(2, 132, 199, 0.25), rgba(5, 150, 105, 0.22));
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .tool-panel {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+    }
+    .tool-panel.active { display: block; }
+
+    .tool-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 16px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tool-panel-title {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tool-panel-title code {
+      font-family: var(--mono);
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .tool-tagline {
+      color: var(--muted);
+      font-size: 0.96rem;
+    }
+
+    .tool-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .tool-subcard {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .tool-subcard h4 {
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent-2);
+      margin-bottom: 8px;
+    }
+    .tool-subcard p,
+    .tool-subcard li {
+      color: var(--muted);
+      font-size: 0.91rem;
+    }
+    .tool-subcard ul {
+      padding-left: 18px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .tool-how h4 {
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .tool-examples {
+      display: grid;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .tool-example-item .code-box {
+      margin-top: 0;
+      padding: 11px 76px 11px 14px;
+      font-size: 0.84rem;
+    }
+    .tool-example-note {
+      color: var(--muted);
+      font-size: 0.84rem;
+      margin-top: 4px;
+      padding-left: 2px;
+    }
+
+    .flag-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .flag-pill {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: #c7d5ea;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 4px 9px;
+    }
+    .flag-pill span { color: var(--muted); font-family: var(--sans); }
+
     footer {
       margin-top: 36px;
       padding: 28px 0 44px;
@@ -328,49 +464,384 @@
       </div>
     </section>
 
-    <section>
-      <h2>The 8 Local Commands</h2>
-      <p class="section-lead">Powered by <code>llama.cpp</code> router mode — a local text model + <code>Laya</code> decision model (<code>/v1/systemone</code>).</p>
-      <div class="cmd-grid">
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">ai</span><span class="cmd-model">Text LLM + Laya</span></div>
-          <p>Quick terminal Q&amp;A, 24h follow-ups (<code>-r ID</code>), runtime &amp; Laya-routed context (<code>--context</code>), or answers from tagged files including <code>uses:</code>/<code>grows:</code> resource tags.</p>
-          <div class="cmd-ex">ai --tag grows:skills what am I learning?</div>
+    <section id="tools">
+      <h2>Explore Each Local AI Tool</h2>
+      <p class="section-lead">Pick a tool below to see <strong>why</strong> it exists, <strong>when</strong> to use it, and <strong>how</strong> to run it — powered by <code>llama.cpp</code> router mode (local text LLM + <code>Laya</code> decision model).</p>
+
+      <div class="tool-tabs" role="tablist" aria-label="Local AI Toolkit Commands">
+        <button class="tool-tab" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="true" data-tool="ai">ai</button>
+        <button class="tool-tab" role="tab" id="tab-aicmd" aria-controls="panel-aicmd" aria-selected="false" data-tool="aicmd">aicmd</button>
+        <button class="tool-tab" role="tab" id="tab-ainote" aria-controls="panel-ainote" aria-selected="false" data-tool="ainote">ainote</button>
+        <button class="tool-tab" role="tab" id="tab-ailearn" aria-controls="panel-ailearn" aria-selected="false" data-tool="ailearn">ailearn</button>
+        <button class="tool-tab" role="tab" id="tab-aitag" aria-controls="panel-aitag" aria-selected="false" data-tool="aitag">aitag</button>
+        <button class="tool-tab" role="tab" id="tab-aisearch" aria-controls="panel-aisearch" aria-selected="false" data-tool="aisearch">aisearch</button>
+        <button class="tool-tab" role="tab" id="tab-aihelp" aria-controls="panel-aihelp" aria-selected="false" data-tool="aihelp">aihelp</button>
+        <button class="tool-tab" role="tab" id="tab-opencode-local" aria-controls="panel-opencode-local" aria-selected="false" data-tool="opencode-local">opencode-local</button>
+      </div>
+
+      <!-- ai -->
+      <div class="tool-panel active" role="tabpanel" id="panel-ai" aria-labelledby="tab-ai">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>ai</code>
+            <span class="tool-tagline">Fast terminal Q&amp;A, piped diffs/logs, 24h follow-ups, and tagged personal-doc answers</span>
+          </div>
+          <span class="cmd-model">Text LLM + Laya</span>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">aicmd</span><span class="cmd-model">Text LLM</span></div>
-          <p>Natural language to shell command (never auto-executes; requires typing <code>RUN</code> for risky commands) with <code>[r]un / [c]opy / [e]dit / [?]explain / [a]refine</code>.</p>
-          <div class="cmd-ex">aicmd find pdfs modified this week</div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Gives you instant, zero-browser terminal answers backed by your own notes, tagged PDFs, and current workspace — completely offline over loopback. Every answer gets a short Sqid ID (stored for 24h) so you can chain follow-up questions without re-pasting context.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>Quick explanations, error triage, or commit messages from piped <code>git diff</code> / logs.</li>
+              <li>Answering questions directly from your tagged PDFs or Obsidian notes (including <code>uses:</code> / <code>grows:</code> resource tags).</li>
+              <li>Asking questions that depend on today's date, current git branch, OS/hardware, or personal profile via smart context routing.</li>
+            </ul>
+          </div>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">aitag</span><span class="cmd-model">Laya (/v1/systemone)</span></div>
-          <p>Single-pass file/PDF grouping and tagging saved to SQLite + Linux <code>user.xdg.tags</code>.</p>
-          <div class="cmd-ex">aitag --max-depth 0 ~/Downloads</div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ai-1">git diff --staged | ai write a concise commit message</code><button class="copy-btn" data-copy="ex-ai-1">Copy</button></div>
+              <div class="tool-example-note">Pipe any command output straight into your local text model.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ai-2">ai --tag what was my 2025 dividend total</code><button class="copy-btn" data-copy="ex-ai-2">Copy</button></div>
+              <div class="tool-example-note">Auto-detects the right tag via Laya (or pass <code>--tag tax</code> / <code>--tag grows:skills</code>) and answers from cached local files.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ai-3">ai -r &lt;id&gt; give me a shorter version</code><button class="copy-btn" data-copy="ex-ai-3">Copy</button></div>
+              <div class="tool-example-note">Follow up on any answer from the last 24 hours (run <code>ai --history</code> to list recent IDs).</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">-r ID <span>follow up</span></span>
+            <span class="flag-pill">--history <span>24h Q&amp;A log</span></span>
+            <span class="flag-pill">--tag [TAG] <span>tagged docs / auto-tag</span></span>
+            <span class="flag-pill">--context auto|laya|off <span>local context routing</span></span>
+            <span class="flag-pill">-t / --think <span>enable reasoning</span></span>
+          </div>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">aisearch</span><span class="cmd-model">Text LLM + Cache</span></div>
-          <p>Agentic search across PDFs/notes by meaning (even <code>scan_0482.pdf</code>) or instant <code>--tag</code>.</p>
-          <div class="cmd-ex">aisearch -d ~/Documents driver license</div>
+      </div>
+
+      <!-- aicmd -->
+      <div class="tool-panel" role="tabpanel" id="panel-aicmd" aria-labelledby="tab-aicmd">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>aicmd</code>
+            <span class="tool-tagline">Plain English to safe, reviewable shell commands</span>
+          </div>
+          <span class="cmd-model">Text LLM</span>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">ailearn</span><span class="cmd-model">Text LLM + tdf/glow</span></div>
-          <p>Browse &amp; study ordered <code>learn/</code> topics by ID or name in <code>tdf</code>/<code>glow</code> with quiz-gated progression, or passively generate CLI tool cards (<code>--sync</code>, <code>--from-history</code>).</p>
-          <div class="cmd-ex">ailearn &amp;&amp; ailearn 1 --viewer tdf</div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Eliminates looking up obscure <code>find</code>, <code>ffmpeg</code>, <code>jq</code>, or <code>tar</code> flags while staying safety-first: it never auto-executes, rejects control characters, lets you explain/edit/refine before running, and requires typing <code>RUN</code> for destructive patterns.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>You know what you want in English, not the exact flags for your OS/shell.</li>
+              <li>You want to inspect, explain (<code>?</code>), or iteratively refine (<code>a</code>) a command before executing it.</li>
+              <li>You want a one-liner copied to your clipboard (<code>c</code>) or printed for scripting (<code>-p</code>).</li>
+            </ul>
+          </div>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">ainote</span><span class="cmd-model">Laya (/v1/systemone)</span></div>
-          <p>Captures thoughts &amp; daily diary into Obsidian/notes with aggressive multi-tagging, <code>uses</code>/<code>grows</code> resources, timed auto-delete (<code>--until</code>), shell hooks (<code>--events</code>), and <code>agy</code> vault review (<code>--review</code>).</p>
-          <div class="cmd-ex">ainote "conference in Berlin until Jan 15"</div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aicmd-1">aicmd find pdfs in Downloads modified in the last 7 days sorted by size</code><button class="copy-btn" data-copy="ex-aicmd-1">Copy</button></div>
+              <div class="tool-example-note">Generates a shell command and prompts <code>[r]un / [c]opy / [e]dit / [?]explain / [a]refine / [N]o</code>.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aicmd-2">aicmd --print convert input.mov to a 720p mp4 with h264</code><button class="copy-btn" data-copy="ex-aicmd-2">Copy</button></div>
+              <div class="tool-example-note">Prints only the raw runnable command (non-interactive, never executes).</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">-p / --print <span>print command only</span></span>
+            <span class="flag-pill">[r]un <span>execute (RUN for risky)</span></span>
+            <span class="flag-pill">[?]explain <span>explain flags</span></span>
+            <span class="flag-pill">[a]refine <span>tweak with follow-up</span></span>
+            <span class="flag-pill">[c]opy / [e]dit <span>clipboard or $EDITOR</span></span>
+          </div>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">aihelp</span><span class="cmd-model">Instant (no LLM)</span></div>
-          <p>Cheat sheet, reindex maintenance table, and live <code>llama.cpp</code> + folder tag status.</p>
-          <div class="cmd-ex">aihelp -s</div>
+      </div>
+
+      <!-- ainote -->
+      <div class="tool-panel" role="tabpanel" id="panel-ainote" aria-labelledby="tab-ainote">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>ainote</code>
+            <span class="tool-tagline">Obsidian note capture, resource tagging, timed auto-delete, daily diary &amp; vault gardening</span>
+          </div>
+          <span class="cmd-model">Laya + Text LLM / AGY</span>
         </div>
-        <div class="cmd-card">
-          <div class="cmd-head"><span class="cmd-name">opencode-local</span><span class="cmd-model">Text LLM</span></div>
-          <p>Launches OpenCode strictly against your local <code>llama.cpp</code> server (<code>--standalone</code>).</p>
-          <div class="cmd-ex">opencode-local .</div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Turns raw one-line thoughts into clean, structured Markdown notes without manual filing. It splits multi-topic sentences, aggressively multi-tags topics + predefined <code>uses</code>/<code>grows</code> resources, links related notes, auto-deletes temporary events past their end date, reminds you to journal once after 8 PM, and hands off periodic deep cleanups to <code>agy</code>.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>Capturing facts, preferences, hardware specs, or temporary events (<code>"on vacation until Jan 15"</code>) straight from the terminal.</li>
+              <li>Writing a quick evening reflection into <code>diary/YYYY-MM-DD.md</code> (with optional desktop &amp; shell nudges).</li>
+              <li>Running fast zero-LLM startup checks (<code>--events</code>) on every new terminal or periodic deep vault reviews (<code>--review</code>).</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ainote-1">ainote "I'm at KubeCon in Berlin until Jan 15"</code><button class="copy-btn" data-copy="ex-ainote-1">Copy</button></div>
+              <div class="tool-example-note">Detects the end date, sets <code>delete_after: YYYY-MM-DD</code> (auto-prunes after Jan 15), and tags topics + <code>uses:</code>/<code>grows:</code> resources.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ainote-2">ainote --diary &amp;&amp; ainote --diary-config 20:00</code><button class="copy-btn" data-copy="ex-ainote-2">Copy</button></div>
+              <div class="tool-example-note">Guided daily reflection saved to <code>diary/YYYY-MM-DD.md</code>; asks once a day after 20:00 (set any <code>HH:MM</code> or <code>off</code>).</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ainote-3">ainote --install-hook fish &amp;&amp; ainote --review --agent agy</code><button class="copy-btn" data-copy="ex-ainote-3">Copy</button></div>
+              <div class="tool-example-note">Checks events/diary/pruning on every new shell open (fish/bash/zsh), and launches <code>agy</code> for periodic deep vault gardening.</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">--until DATE <span>auto-delete after date</span></span>
+            <span class="flag-pill">--uses / --grows <span>resource tags</span></span>
+            <span class="flag-pill">--prune / --delete <span>clean files + SQLite + links</span></span>
+            <span class="flag-pill">--diary / --diary-config <span>daily journal + schedule</span></span>
+            <span class="flag-pill">--events / --install-hook <span>shell startup check</span></span>
+            <span class="flag-pill">--review <span>agy/LLM deep audit</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ailearn -->
+      <div class="tool-panel" role="tabpanel" id="panel-ailearn" aria-labelledby="tab-ailearn">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>ailearn</code>
+            <span class="tool-tagline">Quiz-gated terminal study tracks (tdf/glow) + passive CLI tool card generator</span>
+          </div>
+          <span class="cmd-model">Text LLM + tdf / glow</span>
+        </div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Serves two complementary learning loops: (1) study your own curated Markdown/PDF lessons inside <code>learn/&lt;topic&gt;/</code> one by one in <code>tdf</code> or <code>glow</code> — hiding quiz answers while reading and unlocking the next lesson only after you pass (&ge;80%); and (2) teach your local AI about your installed CLI tools by generating compact Markdown reference cards.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>Working through structured study material (Rust, ML, systems, notes) directly in the terminal with active recall quizzes.</li>
+              <li>Reading <code>.pdf</code> or Markdown lessons via <code>tdf</code> (auto-converts <code>.md</code> via <code>pandoc</code> + <code>groff</code>) or <code>glow -p</code>.</li>
+              <li>Teaching <code>ai</code> and <code>aicmd</code> about your custom scripts and shell history (<code>--from-history</code>, <code>--sync</code>).</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ailearn-1">ailearn</code><button class="copy-btn" data-copy="ex-ailearn-1">Copy</button></div>
+              <div class="tool-example-note">Lists all topics and lessons in <code>&lt;vault&gt;/learn/</code> with numbered IDs and <code>[DONE]</code> / <code>[NEXT]</code> / <code>[LOCKED]</code> badges.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ailearn-2">ailearn 1 --viewer tdf</code><button class="copy-btn" data-copy="ex-ailearn-2">Copy</button></div>
+              <div class="tool-example-note">Opens lesson 1 (or pass a topic name like <code>ailearn rust</code>) in <code>tdf</code>, then runs the embedded or LLM-generated quiz to unlock lesson 2.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-ailearn-3">ailearn --from-history 12</code><button class="copy-btn" data-copy="ex-ailearn-3">Copy</button></div>
+              <div class="tool-example-note">Passively reads <code>man</code>, package metadata, and script headers for your top 12 shell commands into <code>~/.config/ai-knowledge/tools/</code>.</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">ailearn &lt;id|topic&gt; <span>start lesson session</span></span>
+            <span class="flag-pill">--viewer tdf|glow|auto <span>choose reader</span></span>
+            <span class="flag-pill">--quiz-only / --write <span>quiz directly / save quiz</span></span>
+            <span class="flag-pill">--reset [TARGET] <span>reset progress</span></span>
+            <span class="flag-pill">--sync / --from-history <span>CLI tool cards</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- aitag -->
+      <div class="tool-panel" role="tabpanel" id="panel-aitag" aria-labelledby="tab-aitag">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>aitag</code>
+            <span class="tool-tagline">Single-pass document classification into SQLite + Linux xattrs</span>
+          </div>
+          <span class="cmd-model">Laya (/v1/systemone)</span>
+        </div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Classifies hundreds of messy PDFs, receipts, IDs, and docs against your custom 26-tag taxonomy in <code>tags.md</code> in a single fast decision-model pass per file — saving tags to SQLite (WAL mode) and optional Linux <code>user.xdg.tags</code> so lookups become instantaneous.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>After dropping new PDFs, statements, or scanned docs into <code>~/Documents</code> or <code>~/Downloads</code>.</li>
+              <li>Finding files by category instantly (<code>aitag --find drivers-license ~/Documents</code>) without calling any LLM.</li>
+              <li>Previewing how Laya classifies a folder with <code>--dry-run</code> before writing tags.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aitag-1">aitag --max-depth 0 ~/Downloads</code><button class="copy-btn" data-copy="ex-aitag-1">Copy</button></div>
+              <div class="tool-example-note">Tags top-level files in Downloads incrementally (skips unchanged files and code repositories).</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aitag-2">aitag --find tax ~/Documents</code><button class="copy-btn" data-copy="ex-aitag-2">Copy</button></div>
+              <div class="tool-example-note">Instant SQLite lookup of every file tagged <code>tax</code> (zero LLM calls).</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">--find TAG <span>instant lookup</span></span>
+            <span class="flag-pill">--list <span>list tagged files</span></span>
+            <span class="flag-pill">--max-depth N <span>limit recursion</span></span>
+            <span class="flag-pill">--retag / --clear <span>refresh or wipe tags</span></span>
+            <span class="flag-pill">--dry-run <span>preview scores</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- aisearch -->
+      <div class="tool-panel" role="tabpanel" id="panel-aisearch" aria-labelledby="tab-aisearch">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>aisearch</code>
+            <span class="tool-tagline">Agentic semantic search across local PDFs, docs, and notes</span>
+          </div>
+          <span class="cmd-model">Text LLM + SQLite Cache</span>
+        </div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Finds documents by what they <em>mean</em> even when filenames are useless (like <code>scan_0482.pdf</code>). It combines cached text extraction (<code>pdftotext</code>, <code>pandoc</code>, optional <code>tesseract</code> OCR) with <code>aitag</code> metadata so searches stay fast without maintaining a vector database.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>You remember a document's contents ("car insurance policy" or "driver license") but not its filename or folder.</li>
+              <li>Filtering a folder instantly by tag or group (<code>--tag</code> / <code>--group</code>, zero LLM needed).</li>
+              <li>Re-indexing scanned image PDFs after installing <code>tesseract</code> (<code>--reindex</code>).</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aisearch-1">aisearch -d ~/Documents driver license expiration</code><button class="copy-btn" data-copy="ex-aisearch-1">Copy</button></div>
+              <div class="tool-example-note">Ranks candidates using tags + extracted PDF text and points you to the exact file and excerpt.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aisearch-2">aisearch -d ~/Documents --tag insurance</code><button class="copy-btn" data-copy="ex-aisearch-2">Copy</button></div>
+              <div class="tool-example-note">Instant tag filter without needing a query or LLM call.</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">-d DIR <span>search directory</span></span>
+            <span class="flag-pill">--tag / --group <span>instant metadata filter</span></span>
+            <span class="flag-pill">--reindex <span>refresh OCR/text cache</span></span>
+            <span class="flag-pill">-k N <span>top N results</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- aihelp -->
+      <div class="tool-panel" role="tabpanel" id="panel-aihelp" aria-labelledby="tab-aihelp">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>aihelp</code>
+            <span class="tool-tagline">Instant command cheat sheet, maintenance table &amp; live llama.cpp status</span>
+          </div>
+          <span class="cmd-model">Instant (no LLM)</span>
+        </div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Zero-latency orientation dashboard. Whenever you forget a flag, wonder whether your local <code>llama.cpp</code> server has models loaded, or want to see which tracked folders have untagged files, <code>aihelp</code> answers in under half a second.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>Checking live <code>llama.cpp</code> router status, loaded models, and indexed folder counts (<code>aihelp -s</code>).</li>
+              <li>Quickly recalling common workflows across all 8 toolkit commands.</li>
+              <li>Seeing which stores auto-update vs. need manual reindexing.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aihelp-1">aihelp</code><button class="copy-btn" data-copy="ex-aihelp-1">Copy</button></div>
+              <div class="tool-example-note">Prints the full command table, best workflow examples, reindex rules, and live server/folder status.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-aihelp-2">aihelp -s</code><button class="copy-btn" data-copy="ex-aihelp-2">Copy</button></div>
+              <div class="tool-example-note">Compact live status only (server URL, loaded models, knowledge cards, and folder tag coverage).</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">-s / --status <span>live status only</span></span>
+            <span class="flag-pill">[dir...] <span>check extra folders</span></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- opencode-local -->
+      <div class="tool-panel" role="tabpanel" id="panel-opencode-local" aria-labelledby="tab-opencode-local">
+        <div class="tool-panel-head">
+          <div class="tool-panel-title">
+            <code>opencode-local</code>
+            <span class="tool-tagline">Launch OpenCode strictly against your local llama.cpp server</span>
+          </div>
+          <span class="cmd-model">Text LLM</span>
+        </div>
+        <div class="tool-meta-grid">
+          <div class="tool-subcard">
+            <h4>Why Use It</h4>
+            <p>Lets you run a full agentic coding session with zero API cost and zero cloud calls — injecting a standalone provider config via <code>OPENCODE_CONFIG_CONTENT</code> so it never overwrites your regular <code>~/.config/opencode/opencode.json</code>.</p>
+          </div>
+          <div class="tool-subcard">
+            <h4>When to Use It</h4>
+            <ul>
+              <li>Coding on flights, trains, or offline networks with local <code>llama.cpp</code> models.</li>
+              <li>Working on local repositories without spending cloud tokens or touching your default OpenCode setup.</li>
+              <li>Verifying which local models OpenCode sees (<code>opencode-local models</code>).</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tool-how">
+          <h4>How to Use It</h4>
+          <div class="tool-examples">
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-opencode-1">opencode-local .</code><button class="copy-btn" data-copy="ex-opencode-1">Copy</button></div>
+              <div class="tool-example-note">Starts your local <code>llama.cpp</code> server if stopped and opens OpenCode locked to <code>llama-cpp</code> models.</div>
+            </div>
+            <div class="tool-example-item">
+              <div class="code-box"><code id="ex-opencode-2">opencode-local models</code><button class="copy-btn" data-copy="ex-opencode-2">Copy</button></div>
+              <div class="tool-example-note">Confirms only local <code>llama-cpp/...</code> models are exposed to the session.</div>
+            </div>
+          </div>
+          <div class="flag-pills">
+            <span class="flag-pill">--standalone <span>isolated local config</span></span>
+            <span class="flag-pill">models <span>list local models</span></span>
+          </div>
         </div>
       </div>
     </section>
@@ -424,6 +895,45 @@
   </div>
 
   <script>
+    const tabs = Array.from(document.querySelectorAll('.tool-tab'));
+    const panels = Array.from(document.querySelectorAll('.tool-panel'));
+
+    function activateTool(tool, updateHash = false) {
+      const targetTab = tabs.find((t) => t.dataset.tool === tool);
+      if (!targetTab) return;
+      tabs.forEach((t) => {
+        const on = t === targetTab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+      });
+      panels.forEach((p) => {
+        p.classList.toggle('active', p.id === `panel-${tool}`);
+      });
+      if (updateHash && history.replaceState) {
+        history.replaceState(null, '', `#tool-${tool}`);
+      }
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => activateTool(tab.dataset.tool, true));
+      tab.addEventListener('keydown', (e) => {
+        let next = null;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next !== null) {
+          e.preventDefault();
+          tabs[next].focus();
+          activateTool(tabs[next].dataset.tool, true);
+        }
+      });
+    });
+
+    if (location.hash.startsWith('#tool-')) {
+      activateTool(location.hash.slice(6), false);
+    }
+
     document.querySelectorAll('.copy-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const el = document.getElementById(btn.dataset.copy);
