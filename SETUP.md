@@ -81,8 +81,9 @@ For **`aitag`** and **`ainote`** (fast single-pass classification, multi-tagging
        ]
      }
      ```
-3. **Install library and scripts**:
+3. **Install library, starter learning pack, and scripts**:
    - Copy `lib/*.py` → `~/.local/lib/` (`local_ai_kb.py`, `ailearn_core.py`, `ailearn_web.py`).
+   - Copy `templates/starter-pack-coding-agents/` → `~/.local/share/local-ai-toolkit/starter-pack-coding-agents/` (auto-seeded on first `ailearn` / `ailearn serve` run when `learn/` is empty).
    - Copy selected scripts from `bin/` → `~/.local/bin/` and `chmod +x` them.
    - Verify `~/.local/bin` is in `PATH` for the user's shell (`fish`, `zsh`, or `bash`); add it to their shell rc if missing.
    - *(Optional)* Ask if the user wants terminal-startup event/diary/review/learn reminders and automatic pruning of expired `delete_after` notes; if yes, run `ainote --install-hook <fish|bash|zsh>` (diary reminders ask once a day after `20:00` by default — customize with `ainote --diary-config HH:MM|off` and optionally enable desktop notifications with `ainote --install-diary-timer`).

@@ -1,0 +1,49 @@
+{
+  "pass_threshold": 0.8,
+  "questions": [
+    {
+      "id": "q1-out-of-scope",
+      "type": "select_one",
+      "prompt": "Why is an explicit 'Out of Scope' section one of the highest-leverage parts of a prompt or spec for an AI coding agent?",
+      "choices": [
+        "It makes the prompt longer so the model allocates more tokens",
+        "It prevents the agent from inventing unrequested infrastructure (accounts, cloud sync, heavy frameworks) that bloats the codebase",
+        "It replaces the need for automated unit tests",
+        "It forces the model to run locally instead of remotely"
+      ],
+      "answer": 1,
+      "explanation": "Coding agents eagerly fill ambiguity with common web-app boilerplate. Explicitly naming what is out of scope keeps the implementation focused on the real core loop.",
+      "tags": ["scoping", "prompting"]
+    },
+    {
+      "id": "q2-agents-md-rules",
+      "type": "select_many",
+      "prompt": "Which rules belong in a persistent repository instruction file like AGENTS.md? (Select all that apply)",
+      "choices": [
+        "Never commit personal data, hostnames, or API keys into the repo",
+        "Keep machine-specific runtime flags in user config instead of hardcoded in scripts",
+        "Always run the verification suite before reporting completion",
+        "A one-off typo fix for a single line in one pull request"
+      ],
+      "answer": [0, 1, 2],
+      "explanation": "AGENTS.md should capture durable, repo-wide engineering invariants—not transient single-task details.",
+      "tags": ["agents-md", "workflow"]
+    },
+    {
+      "id": "q3-vertical-slices",
+      "type": "fill_blank",
+      "prompt": "Shipping small, testable end-to-end increments rather than one giant unverified rewrite is known as working in small ________ slices.",
+      "answer": ["vertical", "verticals"],
+      "explanation": "Small vertical slices keep the codebase working and testable at every commit, making regressions quick to isolate.",
+      "tags": ["workflow", "architecture"]
+    },
+    {
+      "id": "q4-answer-vs-skill",
+      "type": "explain",
+      "prompt": "In 2–3 sentences, explain what remains the human engineer's responsibility even when an AI coding agent writes most of the code.",
+      "rubric": "Mentions at least two of: defining scope/boundaries, verifying correctness/invariants, reviewing security/privacy, holding architectural or UX taste, or retaining understanding.",
+      "reference": "Even when an agent generates code quickly, the engineer owns scope boundaries (what to build and what to exclude), deterministic verification of correctness and safety, UX and architectural judgment, and maintaining real understanding so they can debug and evolve the system.",
+      "tags": ["mindset", "engineering"]
+    }
+  ]
+}

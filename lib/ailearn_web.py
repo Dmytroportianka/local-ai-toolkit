@@ -2241,6 +2241,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     <strong id="quiz-title" style="font-size:1.05rem;">Quiz</strong>
                     <div class="muted" id="quiz-meta" style="font-size:0.78rem;"></div>
                   </div>
+                  <button class="btn btn-sm" id="btn-quiz-help" type="button" title="Reveal answer &amp; explanation for this question">? Help</button>
                 </div>
                 <div id="quiz-question-stage" style="display:flex; flex-direction:column;"></div>
               </div>
@@ -4002,6 +4003,70 @@ function renderCurrentQuizQuestion() {
 document.querySelectorAll('.quiz-turn-prev').forEach((b) => b.addEventListener('click', quizStepBack));
 document.querySelectorAll('.quiz-turn-next').forEach((b) => b.addEventListener('click', quizStepForward));
 
+window.applyRevealedAnswer = (qid) => {
+  const rev = (state.quizHelpMap || {})[qid];
+  const q = (state.quizData?.questions || []).find((x) => x.id === qid);
+  if (!rev || !q) return;
+  if (q.type === 'select_one' && Array.isArray(rev.correct_indices) && rev.correct_indices.length) {
+    state.quizAnswers[qid] = rev.correct_indices[0];
+  } else if (q.type === 'select_many' && Array.isArray(rev.correct_indices)) {
+    state.quizAnswers[qid] = [...rev.correct_indices];
+  } else if ((q.type === 'fill_blank' || q.type === 'short_text' || q.type === 'explain') && rev.fill_value) {
+    state.quizAnswers[qid] = rev.fill_value;
+  } else if (isCodeQuestion(q) && rev.reference_code) {
+    state.quizAnswers[qid] = rev.reference_code;
+  }
+  renderCurrentQuizQuestion();
+};
+
+async function revealCurrentQuizHelp() {
+  const qs = state.quizData?.questions || [];
+  const q = qs[state.quizIdx];
+  if (!q || !state.activeTopicId || !state.activeLessonId) return;
+  const fb = document.getElementById(`fb_${q.id}`);
+  try {
+    const res = await api('/api/quiz/reveal', {
+      method: 'POST',
+      body: { topic_id: state.activeTopicId, lesson_id: state.activeLessonId, question_id: q.id },
+    });
+    state.quizHelpMap = state.quizHelpMap || {};
+    state.quizHelpMap[q.id] = res;
+
+    const canFill = (
+      (q.type === 'select_one' && Array.isArray(res.correct_indices) && res.correct_indices.length > 0) ||
+      (q.type === 'select_many' && Array.isArray(res.correct_indices) && res.correct_indices.length > 0) ||
+      ((q.type === 'fill_blank' || q.type === 'short_text' || q.type === 'explain') && !!res.fill_value) ||
+      (isCodeQuestion(q) && !!res.reference_code)
+    );
+    let html = `<div class="feedback fb-info">
+      <div class="row-between" style="margin-bottom:6px;">
+        <strong>&#10022; Help · Answer Key</strong>
+        ${canFill ? `<button type="button" class="btn btn-sm" onclick="applyRevealedAnswer('${esc(q.id)}')">Fill Answer</button>` : ''}
+      </div>`;
+    if (res.answer_lines && res.answer_lines.length) {
+      html += `<div><strong>Answer:</strong> ${res.answer_lines.map((line) => esc(line)).join('<br>')}</div>`;
+    }
+    if (res.reference_code) {
+      html += `<pre style="margin-top:8px; background:var(--code-bg); color:var(--code-text); padding:9px 11px; border-radius:4px; overflow:auto; max-height:220px; border:1px solid var(--border);"><code>${esc(res.reference_code)}</code></pre>`;
+    }
+    if (res.rubric) {
+      html += `<div style="margin-top:6px;"><strong>Rubric:</strong> ${esc(res.rubric)}</div>`;
+    }
+    if (res.explanation) {
+      html += `<div style="margin-top:6px;"><strong>Explanation:</strong> ${esc(res.explanation)}</div>`;
+    }
+    if (!res.answer_lines?.length && !res.reference_code && !res.rubric && !res.explanation) {
+      html += `<div class="muted">No answer key is stored for this question. Click the question text to <strong>Ask AI</strong> or <strong>Copy</strong> context.</div>`;
+    }
+    html += '</div>';
+    state.quizExtraFeedback[q.id] = html;
+    if (fb) fb.innerHTML = html + renderQuizResultHtml(state.quizResultMap[q.id]);
+  } catch (e) {
+    if (fb) fb.innerHTML = `<div class="feedback fb-bad">${esc(e.message)}</div>`;
+  }
+}
+document.getElementById('btn-quiz-help')?.addEventListener('click', revealCurrentQuizHelp);
+
 async function openQuiz(topicId, lessonId) {
   const data = await api(`/api/quiz?topic=${encodeURIComponent(topicId)}&lesson=${encodeURIComponent(lessonId)}`);
   state.activeTopicId = topicId;
@@ -4012,6 +4077,7 @@ async function openQuiz(topicId, lessonId) {
   state.quizResults = null;
   state.quizResultMap = {};
   state.quizExtraFeedback = {};
+  state.quizHelpMap = {};
   state.codePassed = {};
   state.selfChecked = {};
   closeSuccessRibbon();
@@ -5126,6 +5192,67 @@ def make_handler(vault_dir: str, learn_dir_override: str | None = None):
                 self._send_json(200, res)
                 return
 
+            if path == "/api/quiz/reveal":
+                tid = str(body.get("topic_id") or "")
+                lid = str(body.get("lesson_id") or "")
+                qid = str(body.get("question_id") or "")
+                _, topics, _ = ailearn_core.discover_topics_and_lessons(vault_dir, learn_dir_override)
+                _, ls, _ = _find_topic_and_lesson(topics, tid, lid)
+                if not ls or ls["state"] == "LOCKED":
+                    self._send_json(404, {"error": "Lesson not found or locked"})
+                    return
+                q = next((x for x in ls["questions"] if x["id"] == qid), None)
+                if not q:
+                    self._send_json(404, {"error": "Question not found"})
+                    return
+
+                qtype = q.get("type", "select_one")
+                choices = q.get("choices") or []
+                correct_indices = [int(i) for i in (q.get("correct_indices") or []) if 0 <= int(i) < len(choices)]
+                answer_lines: list[str] = []
+                fill_value = ""
+                reference_code = ""
+
+                if qtype in ("select_one", "select_many") and correct_indices:
+                    answer_lines = [f"{i + 1}. {choices[i]}" for i in correct_indices]
+                elif qtype in ("fill_blank", "short_text"):
+                    raw_ans = q.get("answer")
+                    if isinstance(raw_ans, list):
+                        vals = [str(x).strip() for x in raw_ans if str(x).strip()]
+                        if vals:
+                            answer_lines = [" / ".join(vals)]
+                            fill_value = vals[0]
+                    elif isinstance(raw_ans, str) and raw_ans.strip():
+                        answer_lines = [raw_ans.strip()]
+                        fill_value = raw_ans.strip()
+                    if not answer_lines and q.get("reference"):
+                        answer_lines = [str(q["reference"]).strip()]
+                        fill_value = str(q["reference"]).strip()
+                elif qtype == "explain":
+                    ref = str(q.get("reference") or "").strip()
+                    if ref:
+                        answer_lines = [ref]
+                        fill_value = ref
+                elif qtype in ("code", "code_fix"):
+                    ref_code = str(q.get("solution") or q.get("reference") or "").strip()
+                    if ref_code:
+                        reference_code = ref_code
+
+                self._send_json(
+                    200,
+                    {
+                        "question_id": qid,
+                        "type": qtype,
+                        "correct_indices": correct_indices,
+                        "answer_lines": answer_lines,
+                        "fill_value": fill_value,
+                        "reference_code": reference_code,
+                        "rubric": str(q.get("rubric") or "").strip(),
+                        "explanation": str(q.get("explanation") or "").strip(),
+                    },
+                )
+                return
+
             if path == "/api/quiz/check":
                 tid = str(body.get("topic_id") or "")
                 lid = str(body.get("lesson_id") or "")
@@ -5360,6 +5487,10 @@ def serve_webapp(
     port: int = 8765,
     open_browser: bool = True,
 ) -> None:
+    seeded = ailearn_core.ensure_starter_pack_if_empty(vault_dir, learn_dir_override=learn_dir_override)
+    if seeded:
+        title = (seeded.get("summary") or {}).get("title") or "starter pack"
+        print(f"Seeded starter volume '{title}' into {seeded['dest']}")
     server = create_server(vault_dir, learn_dir_override=learn_dir_override, host=host, port=port)
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}/"

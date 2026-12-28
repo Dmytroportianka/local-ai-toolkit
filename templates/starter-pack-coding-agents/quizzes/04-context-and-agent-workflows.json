@@ -1,0 +1,49 @@
+{
+  "pass_threshold": 0.8,
+  "questions": [
+    {
+      "id": "q1-deterministic-first",
+      "type": "select_one",
+      "prompt": "According to the three-tier workflow ladder, which layer should handle pack validation, spaced-repetition scheduling, and unit-test grading?",
+      "choices": [
+        "A remote frontier model on every request",
+        "Deterministic local code (Zero AI)",
+        "Manual copy-pasting into a chat window",
+        "Unverified prompt instructions"
+      ],
+      "answer": 1,
+      "explanation": "Never pay LLM latency, cost, or non-determinism for tasks that deterministic code solves with 100% reliability offline.",
+      "tags": ["architecture", "workflow"]
+    },
+    {
+      "id": "q2-privacy-context-rules",
+      "type": "select_many",
+      "prompt": "Which context & privacy practices does ailearn enforce when working with AI providers? (Select all that apply)",
+      "choices": [
+        "Default to 'none' or 'local' so study data stays offline unless opted in",
+        "Send only the current excerpt, question, answer, or rubric—never the entire vault",
+        "Require explicit opt-in or confirmation before sending text to a remote provider",
+        "Cache provider responses locally with provider and model attribution"
+      ],
+      "answer": [0, 1, 2, 3],
+      "explanation": "All four rules work together to preserve privacy, cut latency, and keep the user explicitly in control of what leaves their machine.",
+      "tags": ["privacy", "context"]
+    },
+    {
+      "id": "q3-context-hygiene-term",
+      "type": "fill_blank",
+      "prompt": "In ailearn, clicking any passage lets you copy just the bounded topic, lesson, and excerpt to your ________ so you can ask any external AI client manually.",
+      "answer": ["clipboard"],
+      "explanation": "The Copy Context button gives you a clean, user-controlled clipboard escape hatch without wiring up remote API keys.",
+      "tags": ["privacy", "workflow"]
+    },
+    {
+      "id": "q4-three-tier-routing",
+      "type": "explain",
+      "prompt": "Explain how you would split a real coding project across (1) deterministic scripts/tests, (2) a small local model, and (3) a frontier coding agent.",
+      "rubric": "Assigns deterministic tasks (lint/build/tests/validators) to scripts, fast private/small tasks (tagging, quick lookup, shell helpers) to local models, and complex multi-file architecture/debugging to frontier agents.",
+      "reference": "Use deterministic scripts and tests for validation, grading, formatting, and regression checks; use a small local model for fast, private, everyday tasks like quick CLI Q&A or note tagging; and reserve frontier coding agents for multi-file design, tricky debugging, and iterative UX/architecture work.",
+      "tags": ["architecture", "agents"]
+    }
+  ]
+}

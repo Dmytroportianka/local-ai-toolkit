@@ -48,7 +48,7 @@ local-ai-toolkit/
 ├── SETUP.md                  # Interactive setup & tuning wizard for coding agents
 ├── bin/                      # Portable Python 3 CLI tools (stdlib-only)
 ├── lib/                      # Shared cross-platform config, KB, SQLite, and llama.cpp client helpers
-├── templates/                # Starter templates for ~/.config/ai-knowledge/ & learn-pack-example/
+├── templates/                # Starter templates, starter-pack-coding-agents/ & learn-pack-example/
 └── tests/                    # Unit tests (no LLM server or network required)
 ```
 
@@ -60,15 +60,20 @@ local-ai-toolkit/
 
 ### Quick Start & Study Flow
 
+On first start with an empty `learn/` folder, `ailearn` automatically seeds the built-in starter course **[`templates/starter-pack-coding-agents/`](templates/starter-pack-coding-agents/)** (*Working Effectively with AI Coding Agents*, distilled from the real commit history of building `local-ai-toolkit` — including a runnable Bun coding task).
+
 ```bash
-# 1. Validate and install the included example pack (or any folder / GitHub URL)
-ailearn validate templates/learn-pack-example
-ailearn install templates/learn-pack-example
+# 1. Start right away (auto-seeds the starter coding-agents pack if learn/ is empty)
+ailearn serve
+
+# Or validate & install a pack explicitly from a folder or GitHub URL
+ailearn validate templates/starter-pack-coding-agents
+ailearn install templates/starter-pack-coding-agents
 
 # 2. List topics, lessons, and DONE / NEXT / LOCKED progress
 ailearn
 
-# 3. Study in the local loopback webapp (http://127.0.0.1:8765) OR right in the terminal
+# 3. Study in the local loopback open-book webapp (http://127.0.0.1:8765) OR in the terminal
 ailearn serve
 ailearn 1 --viewer glow
 
@@ -79,20 +84,22 @@ ailearn review
 Example terminal output:
 
 ```text
-Pack: templates/learn-pack-example
-  Title:     Local-First AI Systems & Evaluation Basics [local-ai-basics] v1.0.0 (beginner · 1.0h · MIT)
+Pack: templates/starter-pack-coding-agents
+  Title:     Working Effectively with AI Coding Agents [00-working-with-coding-agents] v1.0.0 (beginner-to-intermediate · 1.5h · MIT)
   Author:    local-ai-toolkit
-  Content:   2 lesson(s), 2 quiz(zes), 6 question(s), pass >= 80%
+  Content:   4 lesson(s), 4 quiz(zes), 15 question(s), pass >= 80%
   Status:    VALID
 
-Topic: local-ai-basics (0/2 done) [pack · beginner · 1.0h]
-  [1] [NEXT]   local-ai-basics/01-loopback-and-models.md — Loopback Isolation & Model Sizing [3q]
-  [2] [LOCKED] local-ai-basics/02-evals-and-review.md — Deterministic Evals & Spaced Review [3q]
+Topic: 00-working-with-coding-agents (0/4 done) [pack · beginner-to-intermediate · 1.5h]
+  [1] [NEXT]   00-working-with-coding-agents/lessons/01-scope-and-constraints.md — 01. Scope First, Demo Second [4q]
+  [2] [LOCKED] 00-working-with-coding-agents/lessons/02-verification-and-hardening.md — 02. Verification Loops & Security Hardening [3q]
+  [3] [LOCKED] 00-working-with-coding-agents/lessons/03-iterative-ux-critique.md — 03. Iterative Taste & Visual Critique [4q]
+  [4] [LOCKED] 00-working-with-coding-agents/lessons/04-context-and-agent-workflows.md — 04. Context Hygiene, Privacy & Retaining Skill [4q]
 ```
 
 ### Learning Pack Format
 
-See [`templates/learn-pack-example/`](templates/learn-pack-example/) for a complete validated pack:
+See [`templates/starter-pack-coding-agents/`](templates/starter-pack-coding-agents/) (full 4-chapter starter & live demo pack) and [`templates/learn-pack-example/`](templates/learn-pack-example/) (minimal 2-chapter reference pack):
 
 ```text
 learn/<topic>/

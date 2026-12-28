@@ -17,6 +17,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB_DIR = os.path.join(REPO_ROOT, "lib")
 BIN_DIR = os.path.join(REPO_ROOT, "bin")
 EXAMPLE_PACK_DIR = os.path.join(REPO_ROOT, "templates", "learn-pack-example")
+STARTER_PACK_DIR = os.path.join(REPO_ROOT, "templates", "starter-pack-coding-agents")
 sys.path.insert(0, LIB_DIR)
 
 import ailearn_core  # noqa: E402
@@ -49,6 +50,65 @@ class TestAilearnPackValidation(unittest.TestCase):
         self.assertEqual(s["question_count"], 6)
         self.assertTrue(s["has_project"])
         self.assertTrue(s["has_sources"])
+
+    def test_starter_coding_agents_pack_is_valid_and_auto_seeds_empty_vault(self) -> None:
+        res = ailearn_core.validate_pack(STARTER_PACK_DIR)
+        self.assertTrue(res["valid"], res["errors"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["warnings"], [])
+        s = res["summary"]
+        self.assertEqual(s["id"], "00-working-with-coding-agents")
+        self.assertEqual(s["lesson_count"], 4)
+        self.assertEqual(s["quiz_count"], 4)
+        self.assertEqual(s["question_count"], 15)
+        self.assertTrue(s["has_project"])
+        self.assertTrue(s["has_sources"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            db_path = os.path.join(tmp, "progress.sqlite")
+            state_path = os.path.join(tmp, "state.json")
+            with mock.patch.dict(os.environ, {"AILEARN_DB": db_path, "AINOTE_STATE_FILE": state_path}, clear=False):
+                os.environ.pop("AILEARN_NO_STARTER", None)
+                # Empty vault gets seeded automatically
+                seeded = ailearn_core.ensure_starter_pack_if_empty(vault)
+                self.assertIsNotNone(seeded)
+                assert seeded is not None
+                self.assertTrue(seeded["installed"])
+                _, topics, _ = ailearn_core.discover_topics_and_lessons(vault)
+                self.assertEqual(len(topics), 1)
+                self.assertEqual(topics[0]["id"], "00-working-with-coding-agents")
+                self.assertEqual([ls["state"] for ls in topics[0]["lessons"]], ["NEXT", "LOCKED", "LOCKED", "LOCKED"])
+
+                # Non-empty vault is never re-seeded
+                self.assertIsNone(ailearn_core.ensure_starter_pack_if_empty(vault))
+
+                # Opt-out flag prevents seeding
+                vault2 = os.path.join(tmp, "vault2")
+                with mock.patch.dict(os.environ, {"AILEARN_NO_STARTER": "1"}):
+                    self.assertIsNone(ailearn_core.ensure_starter_pack_if_empty(vault2))
+
+        # Verify the embedded Bun coding task passes with a real solution and fails with the starter stub
+        if shutil.which("bun"):
+            qs, _, q_errs = ailearn_core.load_quiz_json_file(
+                os.path.join(STARTER_PACK_DIR, "quizzes", "02-verification-and-hardening.json")
+            )
+            self.assertEqual(q_errs, [])
+            code_q = next(q for q in qs if q["type"] == "code")
+            bad_run = local_ai_kb.run_bun_code_tests(code_q["starter"], code_q)
+            self.assertFalse(bad_run["passed"])
+            good_solution = (
+                "export function isSafeLoopbackHost(host) {\n"
+                "  if (typeof host !== 'string' || !host || host.trim() !== host) return false;\n"
+                "  const h = host.toLowerCase();\n"
+                "  if (h === 'localhost' || h === 'localhost.' || h === '::1' || h === '[::1]') return true;\n"
+                "  const m = /^127\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/.exec(h);\n"
+                "  if (!m) return false;\n"
+                "  return m.slice(1).every((n) => Number(n) >= 0 && Number(n) <= 255);\n"
+                "}\n"
+            )
+            good_run = local_ai_kb.run_bun_code_tests(good_solution, code_q)
+            self.assertTrue(good_run["passed"], good_run)
 
     def test_invalid_packs_report_clear_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -491,6 +551,21 @@ class TestAilearnPackInstallAndWebapp(unittest.TestCase):
                         self.assertNotIn("correct_indices", q_client)
                         self.assertNotIn("answer", q_client)
                         self.assertNotIn("hidden_tests", q_client)
+
+                    # 6b. POST /api/quiz/reveal returns self-study answer & explanation on demand
+                    st, rev_help = req_json(
+                        "POST",
+                        "/api/quiz/reveal",
+                        {
+                            "topic_id": "local-ai-basics",
+                            "lesson_id": "01-loopback-and-models",
+                            "question_id": "q1-loopback-host",
+                        },
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(rev_help["correct_indices"], [1])
+                    self.assertTrue(any("127.0.0.1" in line for line in rev_help["answer_lines"]))
+                    self.assertIn("loopback", rev_help["explanation"].lower())
 
                     # 7. Submit wrong answers -> fails, adds to Review, keeps lesson 2 locked
                     st, bad_sub = req_json(

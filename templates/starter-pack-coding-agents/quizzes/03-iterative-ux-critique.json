@@ -1,0 +1,50 @@
+{
+  "pass_threshold": 0.8,
+  "questions": [
+    {
+      "id": "q1-symptom-feedback",
+      "type": "select_one",
+      "prompt": "Which kind of UI feedback produces the highest-quality fix from an AI coding agent?",
+      "choices": [
+        "\"Make it look 10x better and more modern\"",
+        "Sharing a concrete visual reference and naming exact symptoms (e.g. 'next button is on the opposite page', 'corners are offset from the visual page')",
+        "Rewriting the entire CSS file from scratch on every small tweak",
+        "Adding extra toolbars and buttons until every action has three entry points"
+      ],
+      "answer": 1,
+      "explanation": "Concrete symptoms and references give the agent exact geometric or interaction problems to diagnose and solve rather than guessing randomly.",
+      "tags": ["ux", "prompting"]
+    },
+    {
+      "id": "q2-subtraction-wins",
+      "type": "select_many",
+      "prompt": "Which UX improvements in ailearn came from subtracting or simplifying rather than adding clutter? (Select all that apply)",
+      "choices": [
+        "Removing the topbar and redundant reading-page running headers",
+        "Cutting 6 permanent bookmarks down to 3 daily study tabs (Topics, Lesson, Review)",
+        "Switching paragraph actions from hover popups to calm click-to-select",
+        "Adding a permanent login modal before reading local Markdown files"
+      ],
+      "answer": [0, 1, 2],
+      "explanation": "Removing visual noise, dead-end tabs, and hover distractions made heavy reading calmer and faster—while keeping the tool 100% offline with no login.",
+      "tags": ["ux", "simplicity"]
+    },
+    {
+      "id": "q3-self-critique-prompt",
+      "type": "fill_blank",
+      "prompt": "Before shipping a visual change, asking the agent to recheck WCAG ________ ratios across light and dark modes catches unreadable text over textured backgrounds.",
+      "answer": ["contrast", "color contrast", "colour contrast"],
+      "explanation": "Mathematical WCAG contrast checks immediately catch subtle readability drops over gradients, shadows, or parchment textures.",
+      "tags": ["accessibility", "verification"]
+    },
+    {
+      "id": "q4-consistent-gestures",
+      "type": "short_text",
+      "prompt": "In ailearn's Quiz screen, what happens when you press Enter after checking/answering a question (and on the final question)?",
+      "answer": ["next question", "moves to next", "advances", "submits"],
+      "rubric": "Explains that Enter advances to the next question once answered, and submits the quiz on the final question.",
+      "explanation": "Consistent keyboard and corner gestures let you move seamlessly from Q1 through submission and straight into the next chapter via the Success ribbon.",
+      "tags": ["ux", "ergonomics"]
+    }
+  ]
+}

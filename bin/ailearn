@@ -674,6 +674,12 @@ def _resolve_unified_target(
 
 def _run_cli_learn_session(opts: dict, list_only: bool, target: str | None) -> None:
     learn_dir, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
+    if not topics and not opts["reset"]:
+        seeded = ailearn_core.ensure_starter_pack_if_empty(opts["vault"], opts["learn_dir"])
+        if seeded:
+            title = (seeded.get("summary") or {}).get("title") or "starter pack"
+            print(f"Seeded starter volume '{title}' into {seeded['dest']}\n")
+            learn_dir, topics, all_lessons = ailearn_core.discover_topics_and_lessons(opts["vault"], opts["learn_dir"])
 
     if opts["reset"]:
         if target:

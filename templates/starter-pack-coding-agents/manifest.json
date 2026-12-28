@@ -1,0 +1,48 @@
+{
+  "id": "00-working-with-coding-agents",
+  "title": "Working Effectively with AI Coding Agents",
+  "author": "local-ai-toolkit",
+  "version": "1.0.0",
+  "license": "MIT",
+  "level": "beginner-to-intermediate",
+  "description": "A hands-on starter volume distilled from the real commit history of building local-ai-toolkit and ailearn: scoping before prompting, deterministic verification loops, iterative UX critique, and privacy-first context hygiene.",
+  "prerequisites": [
+    "Basic command-line and Git familiarity",
+    "Experience writing or reviewing small scripts or web code"
+  ],
+  "estimated_hours": 1.5,
+  "pass_threshold": 0.8,
+  "lessons": [
+    {
+      "id": "01-scope-and-constraints",
+      "title": "01. Scope First, Demo Second",
+      "file": "lessons/01-scope-and-constraints.md",
+      "quiz": "quizzes/01-scope-and-constraints.json",
+      "estimated_minutes": 20
+    },
+    {
+      "id": "02-verification-and-hardening",
+      "title": "02. Verification Loops & Security Hardening",
+      "file": "lessons/02-verification-and-hardening.md",
+      "quiz": "quizzes/02-verification-and-hardening.json",
+      "estimated_minutes": 25
+    },
+    {
+      "id": "03-iterative-ux-critique",
+      "title": "03. Iterative Taste & Visual Critique",
+      "file": "lessons/03-iterative-ux-critique.md",
+      "quiz": "quizzes/03-iterative-ux-critique.json",
+      "estimated_minutes": 25
+    },
+    {
+      "id": "04-context-and-agent-workflows",
+      "title": "04. Context Hygiene, Privacy & Retaining Skill",
+      "file": "lessons/04-context-and-agent-workflows.md",
+      "quiz": "quizzes/04-context-and-agent-workflows.json",
+      "estimated_minutes": 20
+    }
+  ],
+  "sources": [
+    "https://github.com/Dmytroportianka/local-ai-toolkit"
+  ]
+}

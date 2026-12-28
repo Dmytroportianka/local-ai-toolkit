@@ -1966,3 +1966,38 @@ def install_pack(
     finally:
         if tmp is not None:
             tmp.cleanup()
+
+
+def find_bundled_starter_pack() -> str | None:
+    """Locate the bundled starter learning pack (repo templates/ or ~/.local/share/local-ai-toolkit/)."""
+    if os.environ.get("AILEARN_NO_STARTER", "").strip().lower() in ("1", "true", "yes"):
+        return None
+    env_override = os.environ.get("AILEARN_STARTER_PACK", "").strip()
+    if env_override:
+        cand = os.path.expanduser(env_override)
+        return cand if os.path.isfile(os.path.join(cand, "manifest.json")) else None
+
+    lib_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(os.path.dirname(lib_dir), "templates", "starter-pack-coding-agents"),
+        os.path.expanduser("~/.local/share/local-ai-toolkit/starter-pack-coding-agents"),
+    ]
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "manifest.json")):
+            return cand
+    return None
+
+
+def ensure_starter_pack_if_empty(
+    vault_dir: str,
+    learn_dir_override: str | None = None,
+) -> dict | None:
+    """Seed the bundled starter pack into an empty learn/ folder so first-time users can study immediately."""
+    _, topics, _ = discover_topics_and_lessons(vault_dir, learn_dir_override)
+    if topics:
+        return None
+    starter = find_bundled_starter_pack()
+    if not starter:
+        return None
+    res = install_pack(starter, vault_dir, learn_dir_override=learn_dir_override, overwrite_files=False)
+    return res if res.get("installed") else None
