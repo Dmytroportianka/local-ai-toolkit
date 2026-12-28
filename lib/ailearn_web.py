@@ -65,22 +65,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
     --border-strong: rgba(114, 68, 24, 0.56);
     --filigree: rgba(118, 72, 26, 0.42);
     --text: #241307;
-    --text-body: #2f1b0b;
-    --muted: #5b3a19;
-    --accent: #8e3609;
-    --accent-2: #a8480e;
-    --btn-primary-fg: #fffaf0;
-    --accent-soft: rgba(142, 54, 9, 0.12);
+    --text-body: #2c1809;
+    --muted: #543415;
+    --accent: #7c2d06;
+    --accent-2: #9b3e0a;
+    --btn-primary-fg: #fbf0d9;
+    --btn-stamp-bg: #6e2409;
+    --btn-stamp-hover: #581b05;
+    --btn-stamp-border: #3d1203;
+    --btn-stamp-inner: rgba(251, 240, 217, 0.34);
+    --btn-ghost-bg: rgba(114, 68, 24, 0.05);
+    --btn-ghost-hover: rgba(124, 45, 6, 0.13);
+    --accent-soft: rgba(124, 45, 6, 0.12);
     --pip-gold: radial-gradient(circle at 35% 30%, #ffe38f 0%, #dfa02c 55%, #9c6010 100%);
     --pip-ring: rgba(118, 72, 26, 0.55);
-    --green: #1d5525;
-    --green-bg: rgba(29, 85, 37, 0.12);
-    --yellow: #733f04;
-    --yellow-bg: rgba(115, 63, 4, 0.13);
-    --red: #861e12;
-    --red-bg: rgba(134, 30, 18, 0.12);
+    --green: #17491e;
+    --green-bg: rgba(23, 73, 30, 0.12);
+    --yellow: #6d3a04;
+    --yellow-bg: rgba(109, 58, 4, 0.13);
+    --red: #7a180d;
+    --red-bg: rgba(122, 24, 13, 0.12);
     --code-bg: rgba(102, 58, 18, 0.11);
-    --code-text: #3c1b06;
+    --code-text: #381805;
     --ribbon: linear-gradient(180deg, #a63416 0%, #7a210a 100%);
     --shadow-book: 0 32px 72px rgba(10, 5, 1, 0.65), 0 10px 24px rgba(10, 5, 1, 0.42);
     --topbar-bg: rgba(34, 20, 10, 0.92);
@@ -94,6 +100,34 @@ INDEX_HTML = r"""<!DOCTYPE html>
     --tab-text: #2e1909;
     --tab-text-active: #201004;
     --tab-inset-shadow: inset 7px 0 9px -5px rgba(56, 26, 4, 0.55);
+
+    /* Physical Open-Book SVG Palette (Light — Aged Yellow-Orange Parchment) */
+    --svg-leather-1: #5a3519;
+    --svg-leather-2: #3a1f0c;
+    --svg-leather-3: #200f04;
+    --svg-leather-edge: #7c4c26;
+    --svg-brass: #b5853b;
+    --svg-stack-1: #7e592d;
+    --svg-stack-2: #a57a44;
+    --svg-stack-3: #c79d60;
+    --svg-stack-4: #dcb97e;
+    --svg-stack-5: #e9cc95;
+    --svg-stack-line: rgba(68, 36, 10, 0.42);
+    --svg-page-edge-l: #d4ac6a;
+    --svg-page-mid-l: #f0dbae;
+    --svg-page-hi-l: #f6e6c2;
+    --svg-page-valley-l: #e2c287;
+    --svg-page-crease: #573413;
+    --svg-page-valley-r: #dab87a;
+    --svg-page-hi-r: #f8e9c7;
+    --svg-page-mid-r: #efdaac;
+    --svg-page-edge-r: #d4ac6a;
+    --svg-stain: rgba(134, 82, 26, 0.18);
+    --svg-mottle-opacity: 0.10;
+    --svg-grain-opacity: 0.07;
+    --svg-flourish: #6b421c;
+    --svg-headband-a: #982b12;
+    --svg-headband-b: #d8a346;
 
     --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, Cambria, "Times New Roman", serif;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -140,7 +174,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       --muted: #c8aa7e;
       --accent: #f0a24a;
       --accent-2: #f4b354;
-      --btn-primary-fg: #1d1005;
+      --btn-primary-fg: #1c0f04;
+      --btn-stamp-bg: #d89b44;
+      --btn-stamp-hover: #e4ab56;
+      --btn-stamp-border: #8c5c19;
+      --btn-stamp-inner: rgba(28, 15, 4, 0.28);
+      --btn-ghost-bg: rgba(226, 166, 86, 0.06);
+      --btn-ghost-hover: rgba(240, 162, 74, 0.16);
       --accent-soft: rgba(240, 162, 74, 0.16);
       --pip-gold: radial-gradient(circle at 35% 30%, #fff0b8 0%, #f0b142 52%, #a86414 100%);
       --pip-ring: rgba(226, 166, 86, 0.5);
@@ -165,6 +205,34 @@ INDEX_HTML = r"""<!DOCTYPE html>
       --tab-text: #dec293;
       --tab-text-active: #f8e9ca;
       --tab-inset-shadow: inset 8px 0 10px -4px rgba(0, 0, 0, 0.78);
+
+      /* Physical Open-Book SVG Palette (Candlelit Dark Amber-Parchment) */
+      --svg-leather-1: #301c0e;
+      --svg-leather-2: #1c1007;
+      --svg-leather-3: #0d0703;
+      --svg-leather-edge: #5a381b;
+      --svg-brass: #966c2f;
+      --svg-stack-1: #160e07;
+      --svg-stack-2: #22160c;
+      --svg-stack-3: #2e1f12;
+      --svg-stack-4: #3a2717;
+      --svg-stack-5: #45301c;
+      --svg-stack-line: rgba(6, 3, 1, 0.72);
+      --svg-page-edge-l: #1a1109;
+      --svg-page-mid-l: #2b1f13;
+      --svg-page-hi-l: #332517;
+      --svg-page-valley-l: #1c130a;
+      --svg-page-crease: #060301;
+      --svg-page-valley-r: #170f07;
+      --svg-page-hi-r: #352718;
+      --svg-page-mid-r: #2a1e12;
+      --svg-page-edge-r: #1a1109;
+      --svg-stain: rgba(6, 3, 1, 0.48);
+      --svg-mottle-opacity: 0.14;
+      --svg-grain-opacity: 0.09;
+      --svg-flourish: #b48448;
+      --svg-headband-a: #8c2c12;
+      --svg-headband-b: #b88432;
     }
   }
 
@@ -203,7 +271,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
     --muted: #c8aa7e;
     --accent: #f0a24a;
     --accent-2: #f4b354;
-    --btn-primary-fg: #1d1005;
+    --btn-primary-fg: #1c0f04;
+    --btn-stamp-bg: #d89b44;
+    --btn-stamp-hover: #e4ab56;
+    --btn-stamp-border: #8c5c19;
+    --btn-stamp-inner: rgba(28, 15, 4, 0.28);
+    --btn-ghost-bg: rgba(226, 166, 86, 0.06);
+    --btn-ghost-hover: rgba(240, 162, 74, 0.16);
     --accent-soft: rgba(240, 162, 74, 0.16);
     --pip-gold: radial-gradient(circle at 35% 30%, #fff0b8 0%, #f0b142 52%, #a86414 100%);
     --pip-ring: rgba(226, 166, 86, 0.5);
@@ -228,6 +302,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
     --tab-text: #dec293;
     --tab-text-active: #f8e9ca;
     --tab-inset-shadow: inset 8px 0 10px -4px rgba(0, 0, 0, 0.78);
+    --svg-leather-1: #301c0e;
+    --svg-leather-2: #1c1007;
+    --svg-leather-3: #0d0703;
+    --svg-leather-edge: #5a381b;
+    --svg-brass: #966c2f;
+    --svg-stack-1: #160e07;
+    --svg-stack-2: #22160c;
+    --svg-stack-3: #2e1f12;
+    --svg-stack-4: #3a2717;
+    --svg-stack-5: #45301c;
+    --svg-stack-line: rgba(6, 3, 1, 0.72);
+    --svg-page-edge-l: #1a1109;
+    --svg-page-mid-l: #2b1f13;
+    --svg-page-hi-l: #332517;
+    --svg-page-valley-l: #1c130a;
+    --svg-page-crease: #060301;
+    --svg-page-valley-r: #170f07;
+    --svg-page-hi-r: #352718;
+    --svg-page-mid-r: #2a1e12;
+    --svg-page-edge-r: #1a1109;
+    --svg-stain: rgba(6, 3, 1, 0.48);
+    --svg-mottle-opacity: 0.14;
+    --svg-grain-opacity: 0.09;
+    --svg-flourish: #b48448;
+    --svg-headband-a: #8c2c12;
+    --svg-headband-b: #b88432;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -356,6 +456,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .bm-lesson { --tab-ink: #9d6312; }
   .bm-review { --tab-ink: #355224; }
 
+  /* Dynamic Quiz Question Bookmark Tabs (nested directly below Lesson, visible ONLY in Quiz) */
+  .quiz-bookmarks-group {
+    display: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    margin: 2px 0 4px;
+    pointer-events: none;
+  }
+  .quiz-bookmarks-group.open { display: flex; }
+  .bookmark-tab.bm-quiz-q {
+    --tab-ink: var(--border-strong);
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    letter-spacing: 0.04em;
+    padding: 9px 4px 9px 6px;
+  }
+  .bookmark-tab.bm-quiz-q.active { padding: 11px 5px 11px 11px; }
+  .bookmark-tab.bm-quiz-q.is-answered { --tab-ink: var(--accent); }
+  .bookmark-tab.bm-quiz-q.is-ok { --tab-ink: var(--green); }
+  .bookmark-tab.bm-quiz-q.is-bad { --tab-ink: var(--red); }
+  .bookmark-tab.bm-quiz-q.is-review { --tab-ink: var(--yellow); }
+
   /* Very narrow phones: compact paper index tabs tucked along top edge of page */
   @media (max-width: 679px) {
     .book-stage {
@@ -370,6 +493,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       align-items: flex-end;
       gap: 4px;
     }
+    .quiz-bookmarks-group {
+      flex-direction: row;
+      align-items: flex-end;
+      margin-top: 0;
+      margin-left: 6px;
+      gap: 3px;
+    }
+    .bookmark-tab.bm-quiz-q,
+    .bookmark-tab.bm-quiz-q.active { padding: 5px 8px 7px; }
     .bookmark-tab {
       writing-mode: horizontal-tb;
       width: auto;
@@ -396,13 +528,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  /* Physical Open-Book 3D Arched SVG Backdrop (shown on wide spreads >= 1020px) */
+  .book-physical-svg {
+    display: none;
+  }
+
   /* Decorative crimson-orange silk bookmark ribbon at center spine (wide screens) */
   .book-ribbon {
     display: none;
   }
 
   /* Screen container */
-  .screen { display: none; }
+  .screen { display: none; position: relative; z-index: 4; }
   .screen.active {
     flex: 1;
     min-height: 0;
@@ -498,22 +635,51 @@ INDEX_HTML = r"""<!DOCTYPE html>
     font-size: 0.82rem; font-style: italic; color: var(--muted);
   }
 
-  /* WIDE SCREENS: Natural open hardcover book (continuous folded parchment + layered page edges) */
+  /* WIDE SCREENS: True Arched 3D Open-Book Silhouette (Curved Gull-Wing Pages, Layered Stacks, Spine V-Notch) */
   @media (min-width: 1020px) {
-    .book-stage { padding: 16px 48px 26px 28px; margin: 0 auto; }
-    .book-cover { padding: 12px 26px 18px; border-radius: 6px; }
-    .notebook-bookmarks { left: calc(100% - 26px); top: 34px; }
-    .notebook-bookmarks .bookmark-tab { margin-left: 10px; width: 28px; }
-    .notebook-bookmarks .bookmark-tab.active { margin-left: -1px; width: 42px; padding-left: 11px; }
-    /* Subtle silk ribbon bookmark emerging naturally from the bottom of the spine */
+    .book-stage { padding: 12px 46px 24px 20px; margin: 0 auto; }
+    .book-cover {
+      padding: 0;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .book-cover::before { display: none; }
+    /* Lock active book spread 100% pixel-exact to the SVG open parchment outer corners:
+       x: 48..1152 / 1200 (4.0% left/right), y: 22..726 / 760 (2.89% top, 4.47% bottom) */
+    .screen.active {
+      position: absolute;
+      top: 2.89%;
+      right: 4.0%;
+      bottom: 4.47%;
+      left: 4.0%;
+    }
+    .book-physical-svg {
+      display: block;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      pointer-events: none;
+      transform: translateZ(0);
+      filter:
+        drop-shadow(0 24px 36px rgba(8, 3, 0, 0.72))
+        drop-shadow(0 6px 12px rgba(8, 3, 0, 0.52));
+    }
+    .notebook-bookmarks { left: calc(100% - 4.0%); top: 44px; z-index: 14; }
+    .notebook-bookmarks .bookmark-tab { margin-left: 16px; width: 28px; }
+    .notebook-bookmarks .bookmark-tab.active { margin-left: -1px; width: 45px; padding-left: 12px; }
+    /* Subtle silk ribbon bookmark emerging naturally from the bottom spine V-notch */
     .book-ribbon {
       display: block;
       position: absolute;
-      bottom: -24px; left: 50%; transform: translateX(-50%);
+      bottom: -18px; left: 50%; transform: translateX(-50%);
       width: 18px; height: 34px;
       background: var(--ribbon);
       clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
-      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.5);
       z-index: 10;
       pointer-events: none;
     }
@@ -524,104 +690,62 @@ INDEX_HTML = r"""<!DOCTYPE html>
       gap: 0;
       height: 100%;
       overflow: visible;
-      border-radius: 3px;
+      border-radius: 0;
       perspective: 2000px;
-      background: var(--page-edge);
-      box-shadow:
-        /* Left thick stacked parchment pages */
-        -2px 0 0 0 var(--stack-light),
-        -3px 0 0 0 var(--stack-dark),
-        -5px 0 0 0 var(--stack-light),
-        -6px 0 0 0 var(--stack-mid),
-        -8px 0 0 0 var(--stack-light),
-        -9px 0 0 0 var(--stack-dark),
-        -11px 0 0 0 var(--stack-light),
-        -12px 0 0 0 var(--stack-mid),
-        -14px 0 0 0 var(--stack-dark),
-        /* Right thick stacked parchment pages */
-        2px 0 0 0 var(--stack-light),
-        3px 0 0 0 var(--stack-dark),
-        5px 0 0 0 var(--stack-light),
-        6px 0 0 0 var(--stack-mid),
-        8px 0 0 0 var(--stack-light),
-        9px 0 0 0 var(--stack-dark),
-        11px 0 0 0 var(--stack-light),
-        12px 0 0 0 var(--stack-mid),
-        14px 0 0 0 var(--stack-dark),
-        /* Bottom layered page-block thickness */
-        0 2px 0 0 var(--stack-light),
-        0 3px 0 0 var(--stack-dark),
-        0 5px 0 0 var(--stack-light),
-        0 6px 0 0 var(--stack-mid),
-        0 8px 0 0 var(--stack-dark),
-        0 14px 30px rgba(0, 0, 0, 0.5);
+      background: transparent;
+      box-shadow: none;
     }
-    /* Soft organic concave book-spine valley (asymmetric warm desk-lamp shading, no harsh black bar) */
-    .book-spread::before {
-      content: "";
-      position: absolute; top: 0; bottom: 0; left: 50%;
-      width: 112px; transform: translateX(-50%);
-      background: linear-gradient(
-        90deg,
-        rgba(38, 18, 4, 0) 0%,
-        rgba(46, 22, 5, 0.08) 20%,
-        rgba(34, 15, 3, 0.22) 41%,
-        rgba(22, 9, 2, 0.44) 49.4%,
-        rgba(18, 7, 1, 0.54) 50%,
-        rgba(24, 10, 2, 0.40) 50.8%,
-        rgba(36, 16, 3, 0.19) 60%,
-        rgba(46, 22, 5, 0.06) 82%,
-        rgba(38, 18, 4, 0) 100%
-      );
-      pointer-events: none;
-      z-index: 6;
-    }
+    .book-spread::before,
+    .book-spread::after { display: none; }
     .book-page {
       height: 100%;
       min-height: 0;
       overflow: hidden;
+      background: transparent;
       will-change: transform;
+    }
+    .book-page::before { display: none; }
+    /* Delicate hand-drawn botanical corner flourishes (aspect-locked, never stretched) */
+    .book-page::after {
+      content: "";
+      position: absolute;
+      inset: 8px 14px;
+      pointer-events: none;
+      opacity: 0.22;
+      background-repeat: no-repeat;
+      background-size: 52px 52px, 52px 52px;
+    }
+    .book-page.page-left::after {
+      background-position: top left, bottom left;
+      background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none' stroke='%238c5a28' stroke-width='1.35' stroke-linecap='round'%3E%3Cpath d='M6 48 C6 20 18 8 48 6'/%3E%3Cpath d='M12 34 C12 18 20 12 36 12'/%3E%3Cpath d='M10 10 C18 12 22 18 16 24 C12 20 12 14 10 10 Z' fill='%238c5a28' fill-opacity='0.22'/%3E%3Cpath d='M38 6 C42 10 40 15 34 15'/%3E%3Cpath d='M6 38 C10 42 15 40 15 34'/%3E%3Ccircle cx='18' cy='18' r='1.6' fill='%238c5a28'/%3E%3C/svg%3E"),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none' stroke='%238c5a28' stroke-width='1.35' stroke-linecap='round'%3E%3Cg transform='translate(0,64) scale(1,-1)'%3E%3Cpath d='M6 48 C6 20 18 8 48 6'/%3E%3Cpath d='M12 34 C12 18 20 12 36 12'/%3E%3Cpath d='M10 10 C18 12 22 18 16 24 C12 20 12 14 10 10 Z' fill='%238c5a28' fill-opacity='0.22'/%3E%3Cpath d='M38 6 C42 10 40 15 34 15'/%3E%3Cpath d='M6 38 C10 42 15 40 15 34'/%3E%3Ccircle cx='18' cy='18' r='1.6' fill='%238c5a28'/%3E%3C/g%3E%3C/svg%3E");
+    }
+    .book-page.page-right::after {
+      background-position: top right, bottom right;
+      background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none' stroke='%238c5a28' stroke-width='1.35' stroke-linecap='round'%3E%3Cg transform='translate(64,0) scale(-1,1)'%3E%3Cpath d='M6 48 C6 20 18 8 48 6'/%3E%3Cpath d='M12 34 C12 18 20 12 36 12'/%3E%3Cpath d='M10 10 C18 12 22 18 16 24 C12 20 12 14 10 10 Z' fill='%238c5a28' fill-opacity='0.22'/%3E%3Cpath d='M38 6 C42 10 40 15 34 15'/%3E%3Cpath d='M6 38 C10 42 15 40 15 34'/%3E%3Ccircle cx='18' cy='18' r='1.6' fill='%238c5a28'/%3E%3C/g%3E%3C/svg%3E"),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none' stroke='%238c5a28' stroke-width='1.35' stroke-linecap='round'%3E%3Cg transform='translate(64,64) scale(-1,-1)'%3E%3Cpath d='M6 48 C6 20 18 8 48 6'/%3E%3Cpath d='M12 34 C12 18 20 12 36 12'/%3E%3Cpath d='M10 10 C18 12 22 18 16 24 C12 20 12 14 10 10 Z' fill='%238c5a28' fill-opacity='0.22'/%3E%3Cpath d='M38 6 C42 10 40 15 34 15'/%3E%3Cpath d='M6 38 C10 42 15 40 15 34'/%3E%3Ccircle cx='18' cy='18' r='1.6' fill='%238c5a28'/%3E%3C/g%3E%3C/svg%3E");
     }
     .book-page .page-content {
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 14px 10px 10px 2px;
+      padding: 10px 10px 8px 4px;
       scrollbar-width: thin;
       scrollbar-color: var(--border-strong) transparent;
     }
     .book-page.page-left {
-      background: var(--page-left-bg);
-      padding: 28px 50px 22px 42px;
-      border-right: 1px solid rgba(42, 18, 4, 0.24);
-      border-radius: 2px 10px 8px 2px / 2px 6px 5px 2px;
-      transform-origin: right center;
-      transform: rotateY(1.4deg);
-      box-shadow:
-        inset -26px 0 34px -12px rgba(34, 15, 3, 0.34),
-        inset 10px 0 18px -12px rgba(72, 38, 12, 0.20),
-        inset 28% 0 48px -28px rgba(255, 246, 220, 0.18);
-    }
-    .book-page.page-left::before {
-      inset: 14px 0 14px 18px;
+      padding: 26px 58px 26px 36px;
       border-right: none;
     }
     .book-page.page-right {
-      background: var(--page-right-bg);
-      padding: 28px 42px 22px 50px;
+      padding: 26px 36px 26px 58px;
       border-top: none;
       border-left: none;
-      border-radius: 10px 2px 2px 8px / 6px 2px 2px 5px;
-      transform-origin: left center;
-      transform: rotateY(-1.4deg);
-      box-shadow:
-        inset 28px 0 36px -12px rgba(30, 13, 2, 0.38),
-        inset -10px 0 18px -12px rgba(72, 38, 12, 0.20),
-        inset -28% 0 48px -28px rgba(255, 246, 220, 0.14);
     }
-    .book-page.page-right::before {
-      inset: 14px 18px 14px 0;
-      border-left: none;
-    }
+    /* Keep centered page numbers dead-center horizontally in each physical half-page */
+    .book-page.page-left .page-folio { padding-left: 22px; padding-right: 0; }
+    .book-page.page-right .page-folio { padding-left: 0; padding-right: 22px; }
   }
 
   @media (max-width: 600px) {
@@ -644,14 +768,40 @@ INDEX_HTML = r"""<!DOCTYPE html>
     user-select: none;
   }
 
-  /* Cards inside parchment pages */
+  /* Engraved Parchment Callout Boxes (matte, flat-printed — no plastic web-card shadows) */
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 16px 18px;
+    border-radius: 3px;
+    padding: 15px 17px;
     margin-bottom: 14px;
-    box-shadow: 0 1px 4px rgba(68, 36, 10, 0.08);
+    box-shadow: none;
+  }
+  /* Printed End-of-Chapter Colophon / Quiz Seal (looks typeset on the page, not a pasted widget) */
+  .chapter-checkpoint {
+    margin-top: 22px;
+    padding: 16px 12px 18px;
+    text-align: center;
+    border-top: 3px double var(--border-strong);
+    border-bottom: 3px double var(--border-strong);
+  }
+  .chapter-checkpoint-kicker {
+    font-size: 0.72rem;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .chapter-checkpoint h3 {
+    margin: 0 0 5px;
+    font-size: 1.18rem;
+    color: var(--text);
+  }
+  .chapter-checkpoint p {
+    margin: 0 0 14px;
+    font-style: italic;
+    font-size: 0.9rem;
+    color: var(--muted);
   }
   /* Classic Book Chapter-List Accordion (Learning Volumes) */
   .toc-volume {
@@ -844,31 +994,48 @@ INDEX_HTML = r"""<!DOCTYPE html>
     max-width: 440px;
     background: var(--surface);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: 3px;
     padding: 14px 16px;
     text-align: left;
     margin-top: 6px;
   }
 
-  /* Buttons */
+  /* Book-Native Controls: Hand-Inked Double-Rule Plates & Matte Archival Stamps */
   .btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    background: var(--surface-2); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: var(--btn-ghost-bg); color: var(--text);
     border: 1px solid var(--border-strong);
-    border-radius: 6px; padding: 7px 13px;
-    font-family: var(--serif); font-size: 0.88rem; font-weight: 600;
-    cursor: pointer; transition: all 0.14s ease;
+    border-radius: 2px; padding: 7px 14px;
+    font-family: var(--serif); font-size: 0.88rem; font-weight: 700;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    box-shadow: inset 0 0 0 2px transparent;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+  .btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--btn-ghost-hover);
+    box-shadow: inset 0 0 0 2px var(--accent-soft);
+  }
+  .btn:active:not(:disabled) { transform: translateY(0.5px); }
   .btn:disabled { opacity: 0.42; cursor: not-allowed; }
   .btn-primary {
-    background: linear-gradient(135deg, var(--accent-2), var(--accent));
-    border-color: transparent; color: var(--btn-primary-fg);
-    box-shadow: 0 2px 6px rgba(120, 48, 8, 0.25);
+    background: var(--btn-stamp-bg);
+    border: 1px solid var(--btn-stamp-border);
+    color: var(--btn-primary-fg);
+    font-variant: small-caps;
+    letter-spacing: 0.07em;
+    padding: 8px 18px;
+    box-shadow: inset 0 0 0 2px var(--btn-stamp-inner);
   }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); background: linear-gradient(135deg, var(--accent-2), var(--accent)); }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--btn-stamp-hover);
+    border-color: var(--btn-stamp-border);
+    box-shadow: inset 0 0 0 2px var(--btn-stamp-inner);
+  }
   .btn-danger { border-color: var(--red); color: var(--red); background: var(--red-bg); }
   .btn-sm { padding: 4px 10px; font-size: 0.82rem; }
+  .btn-primary.btn-sm { padding: 5px 13px; font-size: 0.84rem; }
 
   /* Ink-stamp Badges */
   .badge {
@@ -960,6 +1127,93 @@ INDEX_HTML = r"""<!DOCTYPE html>
     outline: none; border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-soft);
   }
+  /* Hand-Drawn Fountain-Pen Checkboxes & Radio Marks (adapts to Light & Dark ink via CSS mask) */
+  input[type="checkbox"],
+  input[type="radio"] {
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    width: 22px !important;
+    height: 22px !important;
+    min-width: 22px;
+    flex-shrink: 0;
+    margin: 2px 0 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  input[type="checkbox"]:focus-visible,
+  input[type="radio"]:focus-visible {
+    outline: 1.5px dashed var(--accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  input[type="checkbox"]::before,
+  input[type="checkbox"]::after,
+  input[type="radio"]::before,
+  input[type="radio"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+  }
+  /* Hand-sketched ink box */
+  input[type="checkbox"]::before {
+    background-color: var(--muted);
+    opacity: 0.85;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 5.4 C8.8 4.3 15.6 4.7 19.5 5.2 C20.1 9.6 19.7 14.9 19.1 19.2 C14.3 20.1 9.1 19.6 4.6 19.0 C4.1 14.3 4.6 9.8 4.2 5.4 Z'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 5.4 C8.8 4.3 15.6 4.7 19.5 5.2 C20.1 9.6 19.7 14.9 19.1 19.2 C14.3 20.1 9.1 19.6 4.6 19.0 C4.1 14.3 4.6 9.8 4.2 5.4 Z'/%3E%3C/svg%3E");
+    transition: background-color 0.14s ease, opacity 0.14s ease;
+  }
+  /* Sweeping hand-drawn quill checkmark */
+  input[type="checkbox"]::after {
+    background-color: var(--accent);
+    transform: scale(0.45) rotate(-8deg);
+    opacity: 0;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.2 12.5 C7.6 14.9 9.0 16.9 10.3 18.2 C13.2 13.2 16.8 8.2 21.6 3.5'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.2 12.5 C7.6 14.9 9.0 16.9 10.3 18.2 C13.2 13.2 16.8 8.2 21.6 3.5'/%3E%3C/svg%3E");
+    transition: transform 0.16s cubic-bezier(0.22, 1.35, 0.36, 1), opacity 0.12s ease;
+  }
+  /* Hand-sketched ink circle */
+  input[type="radio"]::before {
+    background-color: var(--muted);
+    opacity: 0.85;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round'%3E%3Cpath d='M12.4 3.9 C17.1 3.7 20.4 7.4 20.1 12.2 C19.8 17.1 16.2 20.3 11.6 20.1 C6.8 19.8 3.7 16.3 3.9 11.6 C4.1 6.9 7.8 4.2 13.0 4.2'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round'%3E%3Cpath d='M12.4 3.9 C17.1 3.7 20.4 7.4 20.1 12.2 C19.8 17.1 16.2 20.3 11.6 20.1 C6.8 19.8 3.7 16.3 3.9 11.6 C4.1 6.9 7.8 4.2 13.0 4.2'/%3E%3C/svg%3E");
+    transition: background-color 0.14s ease, opacity 0.14s ease;
+  }
+  /* Organic hand-inked nib blot inside sketched radio circle */
+  input[type="radio"]::after {
+    background-color: var(--accent);
+    transform: scale(0.35);
+    opacity: 0;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23000' d='M8.1 12.1 C7.9 9.2 10.5 7.5 13.2 7.9 C15.9 8.3 16.8 11.1 16.0 13.6 C15.0 16.2 11.6 16.8 9.4 15.3 C8.4 14.5 8.2 13.2 8.1 12.1 Z'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23000' d='M8.1 12.1 C7.9 9.2 10.5 7.5 13.2 7.9 C15.9 8.3 16.8 11.1 16.0 13.6 C15.0 16.2 11.6 16.8 9.4 15.3 C8.4 14.5 8.2 13.2 8.1 12.1 Z'/%3E%3C/svg%3E");
+    transition: transform 0.16s cubic-bezier(0.22, 1.35, 0.36, 1), opacity 0.12s ease;
+  }
+  input[type="checkbox"]:hover::before,
+  input[type="radio"]:hover::before,
+  input[type="checkbox"]:checked::before,
+  input[type="radio"]:checked::before {
+    background-color: var(--accent);
+    opacity: 1;
+  }
+  input[type="checkbox"]:checked::after {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  input[type="radio"]:checked::after {
+    transform: scale(1);
+    opacity: 1;
+  }
   textarea.code-input {
     font-family: var(--mono); font-size: 0.84rem; min-height: 180px; tab-size: 2;
     background: var(--code-bg); color: var(--code-text);
@@ -978,23 +1232,192 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background-attachment: local;
   }
 
-  /* Quiz Cards */
+  /* Quiz Examination Page (typeset directly on parchment — minimal borders, no heavy boxes) */
   .q-card {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 8px; padding: 16px; margin-bottom: 14px;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 4px 6px 8px;
+    margin-bottom: 8px;
   }
   .q-choice {
-    display: flex; align-items: flex-start; gap: 10px;
-    padding: 9px 12px; margin: 7px 0;
-    background: var(--surface-2); border: 1px solid var(--border);
-    border-radius: 6px; cursor: pointer; transition: border-color 0.14s ease;
+    display: flex; align-items: flex-start; gap: 11px;
+    padding: 11px 10px; margin: 0;
+    background: transparent;
+    border: none;
+    border-bottom: 1px dotted var(--border);
+    border-radius: 2px;
+    cursor: pointer;
+    transition: background 0.14s ease, box-shadow 0.14s ease;
   }
-  .q-choice:hover { border-color: var(--accent); }
+  .q-choice:last-of-type { border-bottom-color: transparent; }
+  .q-choice:hover { background: var(--btn-ghost-bg); }
+  .q-choice:has(input:checked) {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .quiz-seal-note {
+    margin-top: auto;
+    padding: 14px 2px 4px;
+    border-top: 3px double var(--border-strong);
+    background: transparent;
+  }
 
-  .feedback { margin-top: 10px; padding: 10px 12px; border-radius: 6px; font-size: 0.9rem; }
-  .fb-ok { background: var(--green-bg); border: 1px solid var(--green); color: var(--green); }
-  .fb-bad { background: var(--red-bg); border: 1px solid var(--red); color: var(--red); }
-  .fb-info { background: var(--yellow-bg); border: 1px solid var(--yellow); color: var(--text); }
+  .quiz-header-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px dotted var(--border-strong);
+  }
+
+  #screen-quiz .book-page .page-content {
+    display: flex; flex-direction: column;
+  }
+  #quiz-view, #quiz-right-view {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+  }
+  .quiz-code-workbench {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px;
+  }
+  #screen-quiz .page-folio {
+    justify-content: center;
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: none;
+  }
+  .quiz-code-workbench textarea.code-input {
+    flex: 1; min-height: 240px; resize: none; line-height: 1.5;
+  }
+  .quiz-open-tests {
+    background: var(--code-bg); color: var(--code-text);
+    border: 1px solid var(--border-strong); border-radius: 7px;
+    padding: 10px 12px; font-family: var(--mono); font-size: 0.8rem;
+    overflow: auto; max-height: 280px; margin-top: 6px;
+  }
+
+  /* Flying Silk Success Ribbon on Quiz Pass (Click or Enter -> Next Chapter) */
+  .success-ribbon-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 72;
+    background: rgba(14, 7, 2, 0.44);
+    backdrop-filter: blur(2px);
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px;
+  }
+  .success-ribbon-overlay.open { display: flex; }
+  .success-ribbon-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    max-width: min(740px, 92vw);
+    padding: 20px 44px 20px 28px;
+    border: 2px solid #e6b65c;
+    border-radius: 6px;
+    background: linear-gradient(135deg, #8e2410 0%, #a83214 45%, #7a1c0b 100%);
+    color: #fff8e7;
+    text-align: left;
+    cursor: pointer;
+    box-shadow:
+      0 22px 54px rgba(0, 0, 0, 0.62),
+      inset 0 1px 0 rgba(255, 232, 174, 0.45),
+      inset 0 -2px 0 rgba(48, 10, 2, 0.45);
+    animation: ribbonFlyIn 0.56s cubic-bezier(0.18, 0.96, 0.28, 1.06) forwards,
+               ribbonFloat 2.8s ease-in-out 0.6s infinite;
+    transition: filter 0.15s ease, transform 0.15s ease;
+  }
+  .success-ribbon-btn:hover { filter: brightness(1.08); }
+  /* Swallowtail silk ribbon tails left & right */
+  .success-ribbon-btn::before,
+  .success-ribbon-btn::after {
+    content: "";
+    position: absolute;
+    top: 14px;
+    width: 44px;
+    height: calc(100% - 10px);
+    z-index: -1;
+    background: linear-gradient(180deg, #681708 0%, #4b1005 100%);
+    border: 1px solid rgba(230, 182, 92, 0.5);
+  }
+  .success-ribbon-btn::before {
+    left: -34px;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 16px 50%);
+  }
+  .success-ribbon-btn::after {
+    right: -34px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 16px) 50%, 100% 100%, 0 100%);
+  }
+  .ribbon-wax-seal {
+    width: 54px;
+    height: 54px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 28%, #ffe598 0%, #e0a032 58%, #9c6010 100%);
+    color: #2b1303;
+    font-size: 1.65rem;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 0 0 2px rgba(255, 248, 224, 0.5);
+  }
+  .ribbon-copy { min-width: 0; }
+  .ribbon-kicker {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #ffe39e;
+    margin-bottom: 3px;
+  }
+  .ribbon-title {
+    font-family: var(--serif);
+    font-size: 1.38rem;
+    font-weight: 700;
+    line-height: 1.25;
+    color: #fffaf0;
+  }
+  .ribbon-hint {
+    margin-top: 6px;
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    color: #f9dfb0;
+    opacity: 0.92;
+  }
+  .ribbon-dismiss {
+    background: rgba(24, 14, 6, 0.84);
+    color: #f4dfc0;
+    border: 1px solid rgba(230, 182, 92, 0.45);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+  .ribbon-dismiss:hover { background: rgba(44, 24, 10, 0.95); border-color: #e6b65c; }
+  @keyframes ribbonFlyIn {
+    0%   { opacity: 0; transform: translate3d(120px, -90px, 0) scale(0.76) rotate(-5deg); }
+    72%  { opacity: 1; transform: translate3d(-6px, 4px, 0) scale(1.03) rotate(0.8deg); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+  }
+  @keyframes ribbonFloat {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-5px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .success-ribbon-btn { animation: none !important; }
+  }
+
+  .feedback {
+    margin-top: 10px; padding: 10px 14px;
+    border-radius: 0 3px 3px 0; font-size: 0.92rem;
+    border: none; border-left: 3px solid var(--border-strong);
+  }
+  .fb-ok { background: var(--green-bg); border-left-color: var(--green); color: var(--green); }
+  .fb-bad { background: var(--red-bg); border-left-color: var(--red); color: var(--red); }
+  .fb-info { background: var(--yellow-bg); border-left-color: var(--yellow); color: var(--text); }
 
   .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .row-gap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1068,7 +1491,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     transition: transform 0.14s ease, opacity 0.14s ease;
   }
   .confusing-pin:hover { transform: scale(1.2); opacity: 1; }
-  .q-card.hover-block.is-selected,
+  .q-card.hover-block.is-selected {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
   .card.hover-block.is-selected {
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-soft);
@@ -1118,11 +1544,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     color: var(--btn-primary-fg);
   }
   .hover-pill-btn.ask-btn {
-    background: linear-gradient(135deg, var(--accent-2), var(--accent));
-    border-color: transparent;
+    background: var(--btn-stamp-bg);
+    border-color: var(--btn-stamp-border);
     color: var(--btn-primary-fg);
   }
-  .hover-pill-btn.ask-btn:hover { filter: brightness(1.08); }
+  .hover-pill-btn.ask-btn:hover { background: var(--btn-stamp-hover); }
   .excerpt-box {
     background: var(--surface-2);
     border-left: 3px solid var(--accent);
@@ -1172,7 +1598,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   #screen-lesson .book-page.page-left { flex: 1; height: 100%; min-height: 0; overflow: hidden; }
   #screen-lesson .page-content { overflow: hidden !important; }
-  #screen-lesson .page-folio { justify-content: center; padding-left: 26px; padding-right: 26px; }
+  #screen-lesson .page-folio {
+    justify-content: center;
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: none;
+  }
 
   /* Realistic 3D Hinged Parchment Leaf Flip Across the Center Spine
      NOTE: Never put CSS `filter` on `.page-flip-sheet` — `filter` flattens `preserve-3d`! */
@@ -1190,7 +1621,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .page-flip-sheet.flip-next {
     left: 50%;
     transform-origin: left center;
-    transform: translateZ(4px) rotateY(-1.4deg);
+    transform: translateZ(4px) rotateY(0deg);
   }
   .page-flip-sheet.flip-next.is-turning {
     animation: flipLeafNext 0.52s cubic-bezier(0.32, 0.06, 0.18, 1) forwards;
@@ -1198,7 +1629,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .page-flip-sheet.flip-prev {
     left: 0;
     transform-origin: right center;
-    transform: translateZ(4px) rotateY(1.4deg);
+    transform: translateZ(4px) rotateY(0deg);
   }
   .page-flip-sheet.flip-prev.is-turning {
     animation: flipLeafPrev 0.52s cubic-bezier(0.32, 0.06, 0.18, 1) forwards;
@@ -1235,8 +1666,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .flip-next .page-flip-front,
   .flip-prev .page-flip-back {
     background: var(--page-right-bg);
-    border-radius: 10px 2px 2px 8px / 6px 2px 2px 5px;
-    padding: 28px 42px 22px 50px;
+    border-radius: 26% 2px 2px 22% / 12px 2px 2px 10px;
+    padding: 26px 36px 26px 58px;
     box-shadow:
       inset 28px 0 36px -12px rgba(30, 13, 2, 0.36),
       0 14px 34px rgba(14, 6, 1, 0.36);
@@ -1244,12 +1675,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .flip-next .page-flip-back,
   .flip-prev .page-flip-front {
     background: var(--page-left-bg);
-    border-radius: 2px 10px 8px 2px / 2px 6px 5px 2px;
-    padding: 28px 50px 22px 42px;
+    border-radius: 2px 26% 22% 2px / 2px 12px 10px 2px;
+    padding: 26px 58px 26px 36px;
     box-shadow:
       inset -26px 0 34px -12px rgba(34, 15, 3, 0.34),
       0 14px 34px rgba(14, 6, 1, 0.36);
   }
+  .flip-next .page-flip-front .page-folio,
+  .flip-prev .page-flip-back .page-folio { padding-left: 0; padding-right: 22px; }
+  .flip-next .page-flip-back .page-folio,
+  .flip-prev .page-flip-front .page-folio { padding-left: 22px; padding-right: 0; }
   .flip-single-next .page-flip-front,
   .flip-single-prev .page-flip-front {
     background: var(--page-single-bg);
@@ -1268,12 +1703,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
     animation: flipShadeBack 0.52s ease-in-out forwards;
   }
   @keyframes flipLeafNext {
-    0%   { transform: translateZ(4px) rotateY(-1.4deg); }
-    100% { transform: translateZ(4px) rotateY(-178.6deg); }
+    0%   { transform: translateZ(4px) rotateY(0deg); }
+    100% { transform: translateZ(4px) rotateY(-180deg); }
   }
   @keyframes flipLeafPrev {
-    0%   { transform: translateZ(4px) rotateY(1.4deg); }
-    100% { transform: translateZ(4px) rotateY(178.6deg); }
+    0%   { transform: translateZ(4px) rotateY(0deg); }
+    100% { transform: translateZ(4px) rotateY(180deg); }
   }
   @keyframes flipSingleNext {
     0%   { transform: perspective(1600px) rotateY(0deg); opacity: 1; }
@@ -1434,6 +1869,130 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <body>
   <div class="book-stage">
     <div class="book-cover">
+      <!-- Realistic Arched Open-Book Physical Silhouette (Hardcover Boards, Curved Layered Page Stacks, Gull-Wing Parchment, Woven Headband & Spine Valley) -->
+      <svg class="book-physical-svg" viewBox="0 0 1200 760" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="leatherGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="var(--svg-leather-1)" />
+            <stop offset="48%" stop-color="var(--svg-leather-2)" />
+            <stop offset="100%" stop-color="var(--svg-leather-3)" />
+          </linearGradient>
+          <linearGradient id="spineLeatherGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="var(--svg-leather-3)" />
+            <stop offset="35%" stop-color="var(--svg-leather-1)" />
+            <stop offset="50%" stop-color="var(--svg-leather-2)" />
+            <stop offset="65%" stop-color="var(--svg-leather-1)" />
+            <stop offset="100%" stop-color="var(--svg-leather-3)" />
+          </linearGradient>
+          <linearGradient id="pageLeftGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="var(--svg-page-edge-l)" />
+            <stop offset="4%" stop-color="var(--svg-page-mid-l)" />
+            <stop offset="44%" stop-color="var(--svg-page-hi-l)" />
+            <stop offset="86%" stop-color="var(--svg-page-mid-l)" />
+            <stop offset="94%" stop-color="var(--svg-page-valley-l)" />
+            <stop offset="100%" stop-color="var(--svg-page-crease)" />
+          </linearGradient>
+          <linearGradient id="pageRightGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="var(--svg-page-crease)" />
+            <stop offset="6%" stop-color="var(--svg-page-valley-r)" />
+            <stop offset="16%" stop-color="var(--svg-page-hi-r)" />
+            <stop offset="68%" stop-color="var(--svg-page-mid-r)" />
+            <stop offset="96%" stop-color="var(--svg-page-mid-r)" />
+            <stop offset="100%" stop-color="var(--svg-page-edge-r)" />
+          </linearGradient>
+          <linearGradient id="spineValleyShade" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="var(--svg-page-crease)" stop-opacity="0" />
+            <stop offset="22%" stop-color="var(--svg-page-crease)" stop-opacity="0.06" />
+            <stop offset="42%" stop-color="var(--svg-page-crease)" stop-opacity="0.32" />
+            <stop offset="50%" stop-color="var(--svg-page-crease)" stop-opacity="0.64" />
+            <stop offset="58%" stop-color="var(--svg-page-crease)" stop-opacity="0.28" />
+            <stop offset="78%" stop-color="var(--svg-page-crease)" stop-opacity="0.05" />
+            <stop offset="100%" stop-color="var(--svg-page-crease)" stop-opacity="0" />
+          </linearGradient>
+          <radialGradient id="cornerStainTL" cx="0%" cy="0%" r="32%">
+            <stop offset="0%" stop-color="var(--svg-stain)" />
+            <stop offset="100%" stop-color="var(--svg-stain)" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="cornerStainBL" cx="0%" cy="100%" r="32%">
+            <stop offset="0%" stop-color="var(--svg-stain)" />
+            <stop offset="100%" stop-color="var(--svg-stain)" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="cornerStainTR" cx="100%" cy="0%" r="32%">
+            <stop offset="0%" stop-color="var(--svg-stain)" />
+            <stop offset="100%" stop-color="var(--svg-stain)" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="cornerStainBR" cx="100%" cy="100%" r="32%">
+            <stop offset="0%" stop-color="var(--svg-stain)" />
+            <stop offset="100%" stop-color="var(--svg-stain)" stop-opacity="0" />
+          </radialGradient>
+          <pattern id="headbandWeave" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="4" height="8" fill="var(--svg-headband-a)" />
+            <rect x="4" width="4" height="8" fill="var(--svg-headband-b)" />
+          </pattern>
+          <filter id="parchmentMottle" x="0%" y="0%" width="100%" height="100%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="4" seed="7" result="cloud" />
+            <feColorMatrix type="matrix" values="0.35 0 0 0 0.25  0.22 0 0 0 0.14  0.08 0 0 0 0.04  0 0 0 0.65 0" />
+          </filter>
+          <filter id="paperFiber" x="0%" y="0%" width="100%" height="100%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.65" numOctaves="3" seed="19" />
+            <feColorMatrix type="saturate" values="0" />
+          </filter>
+          <clipPath id="openSpreadClip">
+            <path d="M 48 22 C 200 5, 455 2, 566 17 C 584 20, 595 26, 600 33 C 605 26, 616 20, 634 17 C 745 2, 1000 5, 1152 22 L 1152 726 C 1000 715, 745 712, 634 724 C 616 726, 605 732, 600 738 C 595 732, 584 726, 566 724 C 455 712, 200 715, 48 726 Z" />
+          </clipPath>
+        </defs>
+
+        <!-- Worn Hardcover Leather Boards (peeking cleanly at outer sides, bottom & spine notches) -->
+        <path d="M 8 24 Q 4 14 14 14 L 570 22 Q 600 28 630 22 L 1186 14 Q 1196 14 1192 24 L 1196 742 Q 1196 754 1184 754 L 632 752 Q 600 758 568 752 L 16 754 Q 4 754 4 742 Z"
+              fill="url(#leatherGrad)" stroke="var(--svg-leather-edge)" stroke-width="1.5" />
+        <!-- Recessed Curved Leather Spine Bridge -->
+        <path d="M 566 20 Q 600 28 634 20 L 634 752 Q 600 760 566 752 Z" fill="url(#spineLeatherGrad)" />
+        <!-- Subtle Aged Brass Corner Guards on Hardcover Boards -->
+        <path d="M 4 46 L 4 22 Q 4 14 14 14 L 38 14 L 18 34 Z" fill="var(--svg-brass)" opacity="0.45" />
+        <path d="M 1196 46 L 1196 22 Q 1196 14 1186 14 L 1162 14 L 1182 34 Z" fill="var(--svg-brass)" opacity="0.45" />
+        <path d="M 4 716 L 4 742 Q 4 754 16 754 L 40 754 L 18 732 Z" fill="var(--svg-brass)" opacity="0.45" />
+        <path d="M 1196 716 L 1196 742 Q 1196 754 1184 754 L 1160 754 L 1182 732 Z" fill="var(--svg-brass)" opacity="0.45" />
+
+        <!-- Woven Bookbinder's Headband Peeking in Top & Bottom Spine V-Notches -->
+        <path d="M 578 24 Q 600 15 622 24 L 620 35 Q 600 28 580 35 Z" fill="url(#headbandWeave)" opacity="0.9" />
+        <path d="M 580 731 Q 600 738 620 731 L 622 745 Q 600 753 578 745 Z" fill="url(#headbandWeave)" opacity="0.9" />
+
+        <!-- Thick 3D Stepped Fanned Page-Blocks (Left & Right & Curved Bottom Thickness) -->
+        <!-- Layer 1 (deepest pages nearest the leather boards) -->
+        <path d="M 16 32 C 175 18, 455 15, 588 34 L 588 744 C 455 734, 175 736, 16 744 Z" fill="var(--svg-stack-1)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <path d="M 1184 32 C 1025 18, 745 15, 612 34 L 612 744 C 745 734, 1025 736, 1184 744 Z" fill="var(--svg-stack-1)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <!-- Layer 2 -->
+        <path d="M 22 30 C 180 15, 455 12, 591 33 L 591 742 C 455 730, 180 733, 22 740 Z" fill="var(--svg-stack-2)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <path d="M 1178 30 C 1020 15, 745 12, 609 33 L 609 742 C 745 730, 1020 733, 1178 740 Z" fill="var(--svg-stack-2)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <!-- Layer 3 -->
+        <path d="M 28 28 C 185 12, 455 10, 594 33 L 594 741 C 455 726, 185 729, 28 737 Z" fill="var(--svg-stack-3)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <path d="M 1172 28 C 1015 12, 745 10, 606 33 L 606 741 C 745 726, 1015 729, 1172 737 Z" fill="var(--svg-stack-3)" stroke="var(--svg-stack-line)" stroke-width="1" />
+        <!-- Layer 4 -->
+        <path d="M 35 26 C 190 10, 455 7, 596 33 L 596 740 C 455 722, 190 725, 35 734 Z" fill="var(--svg-stack-4)" stroke="var(--svg-stack-line)" stroke-width="0.9" />
+        <path d="M 1165 26 C 1010 10, 745 7, 604 33 L 604 740 C 745 722, 1010 725, 1165 734 Z" fill="var(--svg-stack-4)" stroke="var(--svg-stack-line)" stroke-width="0.9" />
+        <!-- Layer 5 (just underneath the top open leaf) -->
+        <path d="M 41 24 C 195 7, 455 4, 598 33 L 598 739 C 455 717, 195 720, 41 730 Z" fill="var(--svg-stack-5)" stroke="var(--svg-stack-line)" stroke-width="0.85" />
+        <path d="M 1159 24 C 1005 7, 745 4, 602 33 L 602 739 C 745 717, 1005 720, 1159 730 Z" fill="var(--svg-stack-5)" stroke="var(--svg-stack-line)" stroke-width="0.85" />
+
+        <!-- Top Open Spread — Left & Right Gull-Wing Arched Parchment Pages -->
+        <path d="M 48 22 C 200 5, 455 2, 566 17 C 584 20, 595 26, 600 33 L 600 738 C 595 732, 584 726, 566 724 C 455 712, 200 715, 48 726 Z"
+              fill="url(#pageLeftGrad)" stroke="var(--svg-stack-line)" stroke-width="0.8" />
+        <path d="M 600 33 C 605 26, 616 20, 634 17 C 745 2, 1000 5, 1152 22 L 1152 726 C 1000 715, 745 712, 634 724 C 616 726, 605 732, 600 738 Z"
+              fill="url(#pageRightGrad)" stroke="var(--svg-stack-line)" stroke-width="0.8" />
+
+        <!-- Clipped Aging, Tea-Stained Corners, Organic Mottling, Paper Grain & Concave Spine Valley -->
+        <g clip-path="url(#openSpreadClip)">
+          <rect x="48" y="0" width="1104" height="750" filter="url(#parchmentMottle)" opacity="var(--svg-mottle-opacity)" />
+          <rect x="48" y="0" width="1104" height="750" filter="url(#paperFiber)" opacity="var(--svg-grain-opacity)" />
+          <rect x="48" y="0" width="552" height="380" fill="url(#cornerStainTL)" />
+          <rect x="48" y="370" width="552" height="380" fill="url(#cornerStainBL)" />
+          <rect x="600" y="0" width="552" height="380" fill="url(#cornerStainTR)" />
+          <rect x="600" y="370" width="552" height="380" fill="url(#cornerStainBR)" />
+          <!-- Deep Soft Concave Center Spine Gully (confined tightly to the binding gutter) -->
+          <rect x="546" y="0" width="108" height="750" fill="url(#spineValleyShade)" />
+          <line x1="600" y1="30" x2="600" y2="740" stroke="var(--svg-page-crease)" stroke-width="1.2" opacity="0.55" />
+        </g>
+      </svg>
       <div class="book-ribbon" aria-hidden="true"></div>
 
       <!-- ============================================================
@@ -1530,63 +2089,52 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </section>
 
       <!-- ============================================================
-           SCREEN 3: QUIZ (Two-Page Examination Spread)
+           SCREEN 3: QUIZ (Option A — Focused One-Question Examination Desk)
            ============================================================ -->
       <section class="screen" id="screen-quiz">
         <div class="book-spread">
           <div class="book-page page-left">
-            <div class="page-running-head">
-              <span>Chapter Examination</span>
-              <span>Part I</span>
-            </div>
             <div class="page-content">
               <div id="quiz-empty" class="card muted">
                 Open a chapter first, then click <strong>Take Chapter Quiz</strong>.
               </div>
               <div id="quiz-view" style="display:none;">
-                <div class="row-between" style="margin-bottom:12px;">
+                <div class="quiz-header-bar">
                   <div>
-                    <h1 id="quiz-title">Quiz</h1>
-                    <div class="muted" id="quiz-meta"></div>
+                    <strong id="quiz-title" style="font-size:1.05rem;">Quiz</strong>
+                    <div class="muted" id="quiz-meta" style="font-size:0.78rem;"></div>
                   </div>
-                  <button class="btn btn-sm" id="btn-quiz-back-lesson">&larr; Return to Chapter</button>
                 </div>
-                <div id="quiz-banner" style="display:none;"></div>
-                <div id="quiz-questions-left"></div>
+                <div id="quiz-question-stage" style="display:flex; flex-direction:column;"></div>
               </div>
             </div>
             <div class="page-folio">
-              <span>Offline deterministic grading</span>
-              <span>Exam · I</span>
+              <span id="quiz-folio-counter">Q1 / 1</span>
             </div>
+            <button type="button" class="page-corner page-corner-prev" id="btn-quiz-prev" aria-label="Previous question" title="Previous Question [P / ←]">
+              <span class="page-corner-hint" id="quiz-corner-prev-hint">&larr;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-next mobile-only-corner" id="btn-quiz-next-mobile" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-corner-hint" id="quiz-corner-next-mobile-hint">&rarr;</span>
+            </button>
           </div>
 
           <div class="book-page page-right">
-            <div class="page-running-head">
-              <span>Chapter Examination</span>
-              <span>Part II &amp; Seal</span>
-            </div>
             <div class="page-content">
               <div id="quiz-right-empty" class="muted">
-                Questions continue on this page, followed by the grading seal.
+                Answer each question one at a time, then turn the bottom-right corner on the final question to submit.
               </div>
               <div id="quiz-right-view" style="display:none;">
-                <div id="quiz-questions-right"></div>
-                <div class="card" style="margin-top:12px;">
-                  <div class="row-between">
-                    <div>
-                      <strong>Ready to grade?</strong>
-                      <div class="muted" style="font-size:0.84rem;">Passing unlocks the next chapter; missed items enter Review (1/3/7d).</div>
-                    </div>
-                    <button class="btn btn-primary" id="btn-submit-quiz">Submit Quiz</button>
-                  </div>
-                </div>
+                <div id="quiz-banner" style="display:none;"></div>
+                <div id="quiz-right-stage" style="flex:1; min-height:0; display:flex; flex-direction:column;"></div>
               </div>
             </div>
             <div class="page-folio">
-              <span>Exam · II</span>
-              <span>Progress saved in SQLite</span>
+              <span id="quiz-answered-summary" class="muted" style="font-size:0.8rem;">0 answered</span>
             </div>
+            <button type="button" class="page-corner page-corner-next" id="btn-quiz-next" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-corner-hint" id="quiz-corner-next-hint">&rarr;</span>
+            </button>
           </div>
         </div>
       </section>
@@ -1718,6 +2266,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <nav class="notebook-bookmarks" aria-label="Book Index Tabs">
         <button class="nav-btn bookmark-tab bm-topics active" data-screen="topics" title="Table of Contents &amp; Volumes">Topics</button>
         <button class="nav-btn bookmark-tab bm-lesson" data-screen="lesson" title="Continue Reading">Lesson</button>
+        <div class="quiz-bookmarks-group" id="quiz-bookmarks" aria-label="Quiz Questions"></div>
         <button class="nav-btn bookmark-tab bm-review" data-screen="review" title="Spaced Repetition &amp; Missed Questions">Review <span id="review-badge"></span></button>
       </nav>
     </div>
@@ -1813,6 +2362,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
   <div class="copy-toast" id="copy-toast" role="status" aria-live="polite"></div>
 
+  <!-- FLYING SILK SUCCESS RIBBON (Quiz Passed -> Click or Press Enter for Next Chapter) -->
+  <div class="success-ribbon-overlay" id="quiz-success-ribbon" role="dialog" aria-modal="true" aria-labelledby="ribbon-title-text">
+    <button type="button" class="success-ribbon-btn" id="btn-success-ribbon-go">
+      <span class="ribbon-wax-seal" aria-hidden="true">&#10003;</span>
+      <span class="ribbon-copy">
+        <div class="ribbon-kicker" id="ribbon-kicker-text">SUCCESS · PASSED</div>
+        <div class="ribbon-title" id="ribbon-title-text">Next Chapter &rarr;</div>
+        <div class="ribbon-hint">Click ribbon or press <strong>Enter</strong> to continue</div>
+      </span>
+    </button>
+    <button type="button" class="ribbon-dismiss" id="btn-success-ribbon-dismiss">Stay &amp; Review Answers (Esc)</button>
+  </div>
+
   <!-- PROVIDER & BOOK SETTINGS MODAL -->
   <div class="modal-bg" id="provider-modal">
     <div class="modal">
@@ -1906,8 +2468,16 @@ function esc(s) {
 
 function renderMarkdown(md) {
   const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
-  let html = '', inCode = false, codeBuf = [], inList = null;
-  const closeList = () => { if (inList) { html += `</${inList}>`; inList = null; } };
+  let html = '', inCode = false, codeBuf = [];
+  const listStack = []; // [{ tag: 'ul'|'ol', indent: number, liOpen: boolean }]
+  const closeListTo = (targetLen = 0) => {
+    while (listStack.length > targetLen) {
+      const top = listStack.pop();
+      if (top.liOpen) html += '</li>';
+      html += `</${top.tag}>`;
+    }
+  };
+  const closeList = () => closeListTo(0);
   const inline = (txt) => {
     let s = esc(txt);
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -1951,10 +2521,40 @@ function renderMarkdown(md) {
     const hm = tr.match(/^(#{1,3})\s+(.+)$/);
     if (hm) { closeList(); const lvl = hm[1].length; html += `<h${lvl}>${inline(hm[2])}</h${lvl}>`; continue; }
     if (tr.startsWith('> ')) { closeList(); html += `<blockquote>${inline(tr.slice(2))}</blockquote>`; continue; }
-    const ul = line.match(/^\s*[-*]\s+(.+)$/);
-    if (ul) { if (inList !== 'ul') { closeList(); html += '<ul>'; inList = 'ul'; } html += `<li>${inline(ul[1])}</li>`; continue; }
-    const ol = line.match(/^\s*\d+\.\s+(.+)$/);
-    if (ol) { if (inList !== 'ol') { closeList(); html += '<ol>'; inList = 'ol'; } html += `<li>${inline(ol[1])}</li>`; continue; }
+
+    const ul = line.match(/^(\s*)[-*]\s+(.+)$/);
+    const ol = ul ? null : line.match(/^(\s*)(\d+)\.\s+(.+)$/);
+    if (ul || ol) {
+      const tag = ul ? 'ul' : 'ol';
+      const indent = (ul ? ul[1] : ol[1]).replace(/\t/g, '  ').length;
+      const startNum = ol ? Number(ol[2]) : 1;
+      const body = inline(ul ? ul[2] : ol[3]);
+
+      // Unwind deeper nested lists back to matching indent level
+      while (listStack.length && indent < listStack[listStack.length - 1].indent) {
+        closeListTo(listStack.length - 1);
+      }
+
+      if (!listStack.length || indent > listStack[listStack.length - 1].indent) {
+        // Start a top-level or nested list (if nested, stay inside parent's open <li>)
+        html += tag === 'ol' && startNum !== 1 ? `<ol start="${startNum}">` : `<${tag}>`;
+        listStack.push({ tag, indent, liOpen: false });
+      } else if (listStack[listStack.length - 1].tag !== tag) {
+        // Same indent but switched ul <-> ol
+        closeListTo(listStack.length - 1);
+        html += tag === 'ol' && startNum !== 1 ? `<ol start="${startNum}">` : `<${tag}>`;
+        listStack.push({ tag, indent, liOpen: false });
+      } else if (listStack[listStack.length - 1].liOpen) {
+        // Sibling item at the same list level
+        html += '</li>';
+        listStack[listStack.length - 1].liOpen = false;
+      }
+
+      html += `<li>${body}`;
+      listStack[listStack.length - 1].liOpen = true;
+      continue;
+    }
+
     closeList();
     html += `<p>${inline(tr)}</p>`;
   }
@@ -1992,6 +2592,7 @@ function switchScreen(name) {
   const activeTab = name === 'quiz' ? 'lesson' : (name === 'import' ? 'topics' : name);
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.screen === activeTab));
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === `screen-${name}`));
+  document.getElementById('quiz-bookmarks')?.classList.toggle('open', name === 'quiz' && !!(state.quizData?.questions?.length));
   if (name === 'topics') loadTopics();
   if (name === 'review') loadReview();
   const activeSec = document.getElementById(`screen-${name}`);
@@ -2253,15 +2854,11 @@ function findSpreadForAnchor(anchor, pages, perSpread) {
 
 function buildCheckpointCardHtml(data) {
   if (!data || !data.has_quiz) return '';
-  return `<div class="ornament" style="margin-top:18px;">&#10022; &#8212;&#8212; &#10086; &#8212;&#8212; &#10022;</div>
-    <div class="card" style="margin-top:12px;">
-      <div class="row-between">
-        <div>
-          <h3 style="margin:0;">Chapter Checkpoint</h3>
-          <p class="muted" style="font-size:0.86rem; margin-top:4px;">Pass the quiz without peeking to unlock the next chapter.</p>
-        </div>
-        <button class="btn btn-primary" type="button" onclick="openQuiz('${esc(state.activeTopicId)}','${esc(state.activeLessonId)}')">Take Chapter Quiz &rarr;</button>
-      </div>
+  return `<div class="chapter-checkpoint">
+      <div class="chapter-checkpoint-kicker">&#10022; Finis · Examination &#10022;</div>
+      <h3>Chapter Checkpoint</h3>
+      <p>Seal your understanding without peeking to unlock the next chapter.</p>
+      <button class="btn btn-primary" type="button" onclick="openQuiz('${esc(state.activeTopicId)}','${esc(state.activeLessonId)}')">Take Chapter Quiz &rarr;</button>
     </div>`;
 }
 
@@ -2963,75 +3560,56 @@ document.getElementById('btn-bookmark-excerpt').addEventListener('click', () => 
   showToast('Bookmarked confusing passage');
 });
 
-function renderQuestionCard(q, idx) {
-  let body = '';
-  if (q.type === 'select_one') {
-    body = q.choices.map((c, ci) =>
-      `<label class="q-choice"><input type="radio" name="q_${esc(q.id)}" value="${ci}" style="width:auto; margin-top:4px;" /><span>${esc(c)}</span></label>`
-    ).join('');
-  } else if (q.type === 'select_many') {
-    body = q.choices.map((c, ci) =>
-      `<label class="q-choice"><input type="checkbox" name="q_${esc(q.id)}" value="${ci}" style="width:auto; margin-top:4px;" /><span>${esc(c)}</span></label>`
-    ).join('');
-  } else if (q.type === 'fill_blank') {
-    body = `<input type="text" id="ans_${esc(q.id)}" placeholder="Fill in the blank..." />`;
-  } else if (q.type === 'code' || q.type === 'code_fix') {
-    body = `${q.description ? `<p class="muted" style="margin-bottom:8px;">${esc(q.description)}</p>` : ''}
-      ${q.open_tests ? `<details style="margin-bottom:8px;"><summary class="muted" style="cursor:pointer;">Open test cases${q.has_hidden_tests ? ' (+ hidden tests on run)' : ''}</summary><pre style="background:var(--code-bg);color:var(--code-text);padding:10px;border-radius:6px;overflow-x:auto;margin-top:6px;border:1px solid var(--border);"><code>${esc(q.open_tests)}</code></pre></details>` : ''}
-      <textarea class="code-input" id="ans_${esc(q.id)}">${esc(q.starter)}</textarea>
-      <div class="row-gap" style="margin-top:8px;">
-        <button class="btn btn-sm btn-primary" onclick="runCodeTask('${esc(q.id)}')">Run Tests (Bun)</button>
-      </div>`;
+state.quizIdx = 0;
+state.quizAnswers = {};
+state.quizResults = null;
+state.quizResultMap = {};
+state.quizExtraFeedback = {};
+state.successRibbonAction = null;
+
+function openSuccessRibbon(res) {
+  const ov = document.getElementById('quiz-success-ribbon');
+  if (!ov) return;
+  const kicker = document.getElementById('ribbon-kicker-text');
+  const title = document.getElementById('ribbon-title-text');
+  kicker.textContent = `SUCCESS · PASSED ${res.score}/${res.total} (${res.pct}%)`;
+  if (res.unlocked_lesson) {
+    title.textContent = `Next: ${res.unlocked_lesson.title} \u2192`;
+    state.successRibbonAction = () => openLesson(state.activeTopicId, res.unlocked_lesson.lesson_id);
   } else {
-    body = `${q.description ? `<p class="muted" style="margin-bottom:8px;">${esc(q.description)}</p>` : ''}
-      <textarea id="ans_${esc(q.id)}" rows="4" placeholder="Write your answer in your own words..."></textarea>
-      <div class="row-gap" style="margin-top:8px;">
-        <button class="btn btn-sm" onclick="askAiFeedback('${esc(q.id)}')">Optional AI Feedback (${esc(state.config.provider)})</button>
-      </div>`;
+    title.textContent = 'Volume Complete · Back to Topics \u2192';
+    state.successRibbonAction = () => switchScreen('topics');
   }
-  const tagStr = (q.tags || []).map((t) => `<span class="badge">${esc(t)}</span>`).join(' ');
-  return `<div class="q-card hover-block" id="qcard_${esc(q.id)}">
-    <div class="hover-actions">
-      <button type="button" class="hover-pill-btn ask-btn" onclick="openAskForQuizQuestion('${esc(q.id)}')" title="Ask your configured AI about this question">&#10022; Ask AI</button>
-      <button type="button" class="hover-pill-btn" onclick="copyQuizQuestionContext('${esc(q.id)}', this)" title="Copy question &amp; chapter context to clipboard for any external AI">&#10697; Copy</button>
-    </div>
-    <div class="row-between" style="margin-bottom:8px;">
-      <strong>Q${idx + 1}. ${esc(q.prompt)}</strong>
-      <div class="row-gap"><span class="badge">${esc(q.type)}</span>${tagStr}</div>
-    </div>
-    ${body}
-    <div id="fb_${esc(q.id)}"></div>
-  </div>`;
+  try { document.activeElement?.blur(); } catch {}
+  ov.classList.add('open');
 }
 
-async function openQuiz(topicId, lessonId) {
-  const data = await api(`/api/quiz?topic=${encodeURIComponent(topicId)}&lesson=${encodeURIComponent(lessonId)}`);
-  state.activeTopicId = topicId;
-  state.activeLessonId = lessonId;
-  state.quizData = data;
-  state.codePassed = {};
-  state.selfChecked = {};
-  document.getElementById('quiz-empty').style.display = 'none';
-  document.getElementById('quiz-view').style.display = 'block';
-  document.getElementById('quiz-right-empty').style.display = 'none';
-  document.getElementById('quiz-right-view').style.display = 'block';
-  document.getElementById('quiz-banner').style.display = 'none';
-  document.getElementById('quiz-title').textContent = `Quiz: ${data.lesson_title}`;
-  document.getElementById('quiz-meta').textContent = `${data.questions.length} question(s) · pass threshold ${Math.round(data.pass_threshold * 100)}%`;
-  document.getElementById('btn-quiz-back-lesson').onclick = () => openLesson(topicId, lessonId);
-
-  const splitAt = Math.ceil(data.questions.length / 2);
-  const leftQs = data.questions.slice(0, splitAt);
-  const rightQs = data.questions.slice(splitAt);
-  document.getElementById('quiz-questions-left').innerHTML = leftQs.map((q, i) => renderQuestionCard(q, i)).join('');
-  document.getElementById('quiz-questions-right').innerHTML = rightQs.length
-    ? rightQs.map((q, i) => renderQuestionCard(q, splitAt + i)).join('')
-    : '<div class="muted" style="margin-bottom:12px;">All questions for this chapter appear on the left page.</div>';
-
-  switchScreen('quiz');
+function closeSuccessRibbon() {
+  document.getElementById('quiz-success-ribbon')?.classList.remove('open');
+  state.successRibbonAction = null;
 }
 
-function collectAnswer(q) {
+function triggerSuccessRibbon() {
+  const fn = state.successRibbonAction;
+  closeSuccessRibbon();
+  if (typeof fn === 'function') fn();
+}
+
+document.getElementById('btn-success-ribbon-go')?.addEventListener('click', triggerSuccessRibbon);
+document.getElementById('btn-success-ribbon-dismiss')?.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  closeSuccessRibbon();
+});
+document.getElementById('quiz-success-ribbon')?.addEventListener('click', (ev) => {
+  if (ev.target.id === 'quiz-success-ribbon') closeSuccessRibbon();
+});
+
+function isCodeQuestion(q) {
+  return q && (q.type === 'code' || q.type === 'code_fix');
+}
+
+function readAnswerFromDom(q) {
+  if (!q) return null;
   if (q.type === 'select_one') {
     const el = document.querySelector(`input[name="q_${q.id}"]:checked`);
     return el ? Number(el.value) : null;
@@ -3040,14 +3618,273 @@ function collectAnswer(q) {
     return Array.from(document.querySelectorAll(`input[name="q_${q.id}"]:checked`)).map((el) => Number(el.value));
   }
   const el = document.getElementById(`ans_${q.id}`);
-  return el ? el.value : '';
+  return el ? el.value : (state.quizAnswers[q.id] ?? '');
+}
+
+function saveCurrentQuizAnswer() {
+  const qs = state.quizData?.questions || [];
+  const q = qs[state.quizIdx];
+  if (!q) return;
+  const val = readAnswerFromDom(q);
+  if (val !== undefined) state.quizAnswers[q.id] = val;
+}
+
+function isQuestionAnswered(q) {
+  const val = state.quizAnswers[q.id];
+  if (q.type === 'select_one') return typeof val === 'number' && !Number.isNaN(val);
+  if (q.type === 'select_many') return Array.isArray(val) && val.length > 0;
+  if (isCodeQuestion(q)) {
+    return !!state.codePassed[q.id] || (typeof val === 'string' && val.trim().length > 0 && val.trim() !== String(q.starter || '').trim());
+  }
+  return String(val || '').trim().length > 0;
+}
+
+function collectAnswer(q) {
+  saveCurrentQuizAnswer();
+  const val = state.quizAnswers[q.id];
+  if (q.type === 'select_one') return typeof val === 'number' ? val : null;
+  if (q.type === 'select_many') return Array.isArray(val) ? val : [];
+  if (isCodeQuestion(q)) return typeof val === 'string' ? val : (q.starter || '');
+  return typeof val === 'string' ? val : '';
+}
+
+function renderQuizResultHtml(r) {
+  if (!r) return '';
+  let extra = '';
+  if (r.needs_review) {
+    extra = `<div class="row-gap" style="margin-top:10px;">
+      <span class="muted">Self-check against rubric/reference:</span>
+      <button type="button" class="btn btn-sm btn-primary" onclick="markSelfCheck('${esc(r.question_id)}', true)">Covered It</button>
+      <button type="button" class="btn btn-sm btn-danger" onclick="markSelfCheck('${esc(r.question_id)}', false)">Missed It</button>
+    </div>`;
+  }
+  return `<div class="feedback ${r.correct ? 'fb-ok' : (r.needs_review ? 'fb-info' : 'fb-bad')}">
+    <div><strong>${r.correct ? 'Correct' : (r.needs_review ? 'Self-Check Required' : 'Incorrect')}</strong> — ${esc(r.feedback)}</div>
+    ${r.rubric ? `<div style="margin-top:6px;"><strong>Rubric:</strong> ${esc(r.rubric)}</div>` : ''}
+    ${r.explanation ? `<div style="margin-top:6px;"><strong>Explanation:</strong> ${esc(r.explanation)}</div>` : ''}
+    ${extra}
+  </div>`;
+}
+
+function updateQuizProgressChrome() {
+  const qs = state.quizData?.questions || [];
+  const qTabs = document.getElementById('quiz-bookmarks');
+  if (qTabs) {
+    const onQuiz = document.getElementById('screen-quiz')?.classList.contains('active');
+    qTabs.classList.toggle('open', !!onQuiz && qs.length > 0);
+    qTabs.innerHTML = qs.map((q, i) => {
+      const r = state.quizResultMap[q.id];
+      const cls = [
+        'bookmark-tab',
+        'bm-quiz-q',
+        i === state.quizIdx ? 'active' : '',
+        r ? (r.correct ? 'is-ok' : (r.needs_review ? 'is-review' : 'is-bad')) : (isQuestionAnswered(q) ? 'is-answered' : ''),
+      ].filter(Boolean).join(' ');
+      const suffix = r ? (r.correct ? ' \u2713' : (r.needs_review ? ' ?' : ' \u2717')) : '';
+      return `<button type="button" class="${cls}" onclick="goToQuizQuestion(${i})" title="Question ${i + 1}">${`Q${i + 1}${suffix}`}</button>`;
+    }).join('');
+  }
+  const ansCount = qs.filter(isQuestionAnswered).length;
+  const summaryEl = document.getElementById('quiz-answered-summary');
+  if (summaryEl) summaryEl.textContent = `${ansCount} of ${qs.length} answered`;
+  const sealStatus = document.getElementById('quiz-seal-status');
+  if (sealStatus) {
+    const unans = qs.length - ansCount;
+    sealStatus.innerHTML = unans > 0
+      ? `<span class="muted">${unans} question(s) still unanswered.</span>`
+      : '<strong style="color:var(--green);">All questions answered — ready to submit!</strong>';
+  }
+  const counterEl = document.getElementById('quiz-folio-counter');
+  if (counterEl) counterEl.textContent = `Q${state.quizIdx + 1} / ${qs.length}`;
+
+  const prevBtn = document.getElementById('btn-quiz-prev');
+  const prevHint = document.getElementById('quiz-corner-prev-hint');
+  const isFirst = state.quizIdx <= 0;
+  const isLast = state.quizIdx >= qs.length - 1;
+
+  if (prevBtn) {
+    prevBtn.disabled = false;
+    prevBtn.title = isFirst ? 'Back to Chapter [P / \u2190]' : 'Previous Question [P / \u2190]';
+    if (prevHint) prevHint.textContent = isFirst ? 'Ch.' : '\u2190';
+  }
+  const applyQuizNextCorner = (btn, hintEl) => {
+    if (!btn) return;
+    btn.disabled = !qs.length;
+    btn.title = isLast ? 'Submit Quiz [N / \u2192]' : 'Next Question [N / \u2192]';
+    if (hintEl) hintEl.textContent = isLast ? 'Submit' : '\u2192';
+  };
+  applyQuizNextCorner(document.getElementById('btn-quiz-next'), document.getElementById('quiz-corner-next-hint'));
+  applyQuizNextCorner(document.getElementById('btn-quiz-next-mobile'), document.getElementById('quiz-corner-next-mobile-hint'));
+}
+
+function quizStepBack() {
+  if (!state.quizData?.questions?.length) return;
+  if (state.quizIdx > 0) {
+    goToQuizQuestion(state.quizIdx - 1);
+  } else if (state.activeTopicId && state.activeLessonId) {
+    openLesson(state.activeTopicId, state.activeLessonId);
+  }
+}
+
+function quizStepForward() {
+  const qs = state.quizData?.questions || [];
+  if (!qs.length) return;
+  if (state.quizIdx < qs.length - 1) {
+    goToQuizQuestion(state.quizIdx + 1);
+  } else {
+    submitQuiz();
+  }
+}
+
+window.goToQuizQuestion = (idx) => {
+  const qs = state.quizData?.questions || [];
+  if (!qs.length) return;
+  saveCurrentQuizAnswer();
+  state.quizIdx = Math.max(0, Math.min(idx, qs.length - 1));
+  renderCurrentQuizQuestion();
+};
+
+function renderCurrentQuizQuestion() {
+  const qs = state.quizData?.questions || [];
+  const q = qs[state.quizIdx];
+  if (!q) return;
+
+  const leftStage = document.getElementById('quiz-question-stage');
+  const rightStage = document.getElementById('quiz-right-stage');
+  const saved = state.quizAnswers[q.id];
+  const tagStr = (q.tags || []).map((t) => `<span class="badge">${esc(t)}</span>`).join(' ');
+  const hoverToolbar = `<div class="hover-actions">
+    <button type="button" class="hover-pill-btn ask-btn" onclick="openAskForQuizQuestion('${esc(q.id)}')" title="Ask your configured AI about this question">&#10022; Ask AI</button>
+    <button type="button" class="hover-pill-btn" onclick="copyQuizQuestionContext('${esc(q.id)}', this)" title="Copy question &amp; chapter context to clipboard for any external AI">&#10697; Copy</button>
+  </div>`;
+
+  const gradedResult = state.quizResultMap[q.id];
+  const extraFb = state.quizExtraFeedback[q.id] || '';
+
+  if (isCodeQuestion(q)) {
+    // Coding Workbench Split: Left = Problem + Open Tests | Right = Full-Height Editor + Bun Output
+    leftStage.innerHTML = `<div class="q-card hover-block" id="qcard_${esc(q.id)}" style="flex:1; display:flex; flex-direction:column; margin-bottom:0;">
+      ${hoverToolbar}
+      <div class="row-between" style="margin-bottom:8px;">
+        <strong style="font-size:1.06rem;">Q${state.quizIdx + 1}. ${esc(q.prompt)}</strong>
+        <div class="row-gap"><span class="badge">${esc(q.type)}</span>${tagStr}</div>
+      </div>
+      ${q.description ? `<p class="muted" style="margin-bottom:10px;">${esc(q.description)}</p>` : ''}
+      ${q.open_tests ? `<div style="margin-top:4px;">
+        <div class="muted" style="font-size:0.8rem; text-transform:uppercase; letter-spacing:0.08em;">Open Test Cases${q.has_hidden_tests ? ' (+ hidden tests on run)' : ''}</div>
+        <pre class="quiz-open-tests"><code>${esc(q.open_tests)}</code></pre>
+      </div>` : ''}
+    </div>`;
+
+    const codeVal = typeof saved === 'string' ? saved : (q.starter || '');
+    rightStage.innerHTML = `<div class="quiz-code-workbench">
+      <div class="row-between">
+        <strong style="font-size:0.94rem;">Solution Workbench</strong>
+        <button class="btn btn-sm btn-primary" type="button" onclick="runCodeTask('${esc(q.id)}')">&#9654; Run Tests (Bun)</button>
+      </div>
+      <textarea class="code-input" id="ans_${esc(q.id)}" spellcheck="false">${esc(codeVal)}</textarea>
+      <div id="fb_${esc(q.id)}">${extraFb}${renderQuizResultHtml(gradedResult)}</div>
+    </div>`;
+  } else {
+    // Concept Question Split: Left = Focused Question + Input | Right = Examination Seal & Graded Explanation
+    let inputBody = '';
+    if (q.type === 'select_one') {
+      inputBody = q.choices.map((c, ci) =>
+        `<label class="q-choice"><input type="radio" name="q_${esc(q.id)}" value="${ci}" ${saved === ci ? 'checked' : ''} style="width:auto; margin-top:4px;" /><span><strong>${ci + 1}.</strong> ${esc(c)}</span></label>`
+      ).join('');
+    } else if (q.type === 'select_many') {
+      const arr = Array.isArray(saved) ? saved : [];
+      inputBody = q.choices.map((c, ci) =>
+        `<label class="q-choice"><input type="checkbox" name="q_${esc(q.id)}" value="${ci}" ${arr.includes(ci) ? 'checked' : ''} style="width:auto; margin-top:4px;" /><span>${esc(c)}</span></label>`
+      ).join('');
+    } else if (q.type === 'fill_blank') {
+      inputBody = `<input type="text" id="ans_${esc(q.id)}" value="${esc(saved || '')}" placeholder="Type your answer..." />`;
+    } else {
+      inputBody = `${q.description ? `<p class="muted" style="margin-bottom:8px;">${esc(q.description)}</p>` : ''}
+        <textarea id="ans_${esc(q.id)}" rows="6" placeholder="Explain in your own words...">${esc(saved || '')}</textarea>
+        <div class="row-gap" style="margin-top:8px;">
+          <button type="button" class="btn btn-sm" onclick="askAiFeedback('${esc(q.id)}')">Optional AI Feedback (${esc(state.config.provider)})</button>
+        </div>`;
+    }
+
+    leftStage.innerHTML = `<div class="q-card hover-block" id="qcard_${esc(q.id)}" style="margin-bottom:0;">
+      ${hoverToolbar}
+      <div style="margin-bottom:12px;">
+        <div class="row-gap" style="margin-bottom:6px;"><span class="muted" style="font-size:0.78rem; text-transform:uppercase; letter-spacing:0.12em;">Question ${state.quizIdx + 1}</span>${tagStr}</div>
+        <div style="font-size:1.15rem; font-weight:700; line-height:1.45; color:var(--text);">${esc(q.prompt)}</div>
+      </div>
+      ${inputBody}
+    </div>`;
+
+    const ansCount = qs.filter(isQuestionAnswered).length;
+    const unans = qs.length - ansCount;
+    rightStage.innerHTML = `<div id="fb_${esc(q.id)}">${extraFb}${renderQuizResultHtml(gradedResult)}</div>
+      ${!gradedResult ? `<div class="quiz-seal-note">
+        <div class="muted" style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.16em; margin-bottom:6px;">&#10022; Examination Seal</div>
+        <p style="font-size:0.95rem; margin-bottom:8px;">
+          Pass threshold: <strong>${Math.round((state.quizData.pass_threshold || 0.8) * 100)}%</strong>.
+          <span id="quiz-seal-status">${unans > 0 ? `<span class="muted">${unans} question(s) still unanswered.</span>` : '<strong style="color:var(--green);">All questions answered — ready to submit!</strong>'}</span>
+        </p>
+        <div class="muted" style="font-size:0.82rem; font-style:italic;">
+          Turn the page corners (or press <strong>P / &larr;</strong> and <strong>N / &rarr;</strong>) to move between questions — on the final question, turning forward submits the quiz.
+        </div>
+      </div>` : ''}`;
+  }
+
+  // Live-save answers as user interacts so pips & counts stay instant
+  const bindSave = () => {
+    saveCurrentQuizAnswer();
+    updateQuizProgressChrome();
+  };
+  leftStage.querySelectorAll('input, textarea').forEach((el) => {
+    el.addEventListener('change', bindSave);
+    el.addEventListener('input', bindSave);
+  });
+  rightStage.querySelectorAll('input, textarea').forEach((el) => {
+    el.addEventListener('change', bindSave);
+    el.addEventListener('input', bindSave);
+  });
+
+  updateQuizProgressChrome();
+}
+
+document.getElementById('btn-quiz-prev')?.addEventListener('click', quizStepBack);
+document.getElementById('btn-quiz-next')?.addEventListener('click', quizStepForward);
+document.getElementById('btn-quiz-next-mobile')?.addEventListener('click', quizStepForward);
+
+async function openQuiz(topicId, lessonId) {
+  const data = await api(`/api/quiz?topic=${encodeURIComponent(topicId)}&lesson=${encodeURIComponent(lessonId)}`);
+  state.activeTopicId = topicId;
+  state.activeLessonId = lessonId;
+  state.quizData = data;
+  state.quizIdx = 0;
+  state.quizAnswers = {};
+  state.quizResults = null;
+  state.quizResultMap = {};
+  state.quizExtraFeedback = {};
+  state.codePassed = {};
+  state.selfChecked = {};
+  closeSuccessRibbon();
+
+  document.getElementById('quiz-empty').style.display = 'none';
+  document.getElementById('quiz-view').style.display = 'flex';
+  document.getElementById('quiz-right-empty').style.display = 'none';
+  document.getElementById('quiz-right-view').style.display = 'flex';
+  document.getElementById('quiz-banner').style.display = 'none';
+  document.getElementById('quiz-title').textContent = data.lesson_title;
+  document.getElementById('quiz-meta').textContent = `${data.questions.length} question(s) · pass ${Math.round(data.pass_threshold * 100)}%`;
+
+  renderCurrentQuizQuestion();
+  switchScreen('quiz');
 }
 
 window.runCodeTask = async (qid) => {
+  saveCurrentQuizAnswer();
   const fb = document.getElementById(`fb_${qid}`);
-  fb.innerHTML = '<div class="feedback fb-info">Running open &amp; hidden tests via Bun...</div>';
+  const pendingHtml = '<div class="feedback fb-info">Running open &amp; hidden tests via Bun...</div>';
+  if (fb) fb.innerHTML = pendingHtml;
   try {
-    const code = document.getElementById(`ans_${qid}`).value;
+    const code = state.quizAnswers[qid] ?? '';
     const res = await api('/api/code/run', {
       method: 'POST',
       body: { topic_id: state.activeTopicId, lesson_id: state.activeLessonId, question_id: qid, code },
@@ -3057,12 +3894,16 @@ window.runCodeTask = async (qid) => {
     let html = `<div class="feedback ${res.passed ? 'fb-ok' : 'fb-bad'}">`;
     if (res.error) html += `<div>Error: ${esc(res.error)}</div>`;
     if (o.ran) html += `<div>Open tests: ${o.pass_count} passed, ${o.fail_count} failed</div>`;
-    if (o.ran && !o.passed && o.output) html += `<pre style="margin-top:6px;white-space:pre-wrap;">${esc(o.output.slice(0, 1200))}</pre>`;
+    if (o.ran && !o.passed && o.output) html += `<pre style="margin-top:6px;white-space:pre-wrap;max-height:150px;overflow:auto;">${esc(o.output.slice(0, 1200))}</pre>`;
     if (h.ran) html += `<div>Hidden tests: ${h.pass_count} passed, ${h.fail_count} failed${h.passed ? '' : ' (details hidden)'}</div>`;
     html += '</div>';
-    fb.innerHTML = html;
+    state.quizExtraFeedback[qid] = html;
+    if (fb) fb.innerHTML = html + renderQuizResultHtml(state.quizResultMap[qid]);
+    updateQuizProgressChrome();
   } catch (e) {
-    fb.innerHTML = `<div class="feedback fb-bad">${esc(e.message)}</div>`;
+    const errHtml = `<div class="feedback fb-bad">${esc(e.message)}</div>`;
+    state.quizExtraFeedback[qid] = errHtml;
+    if (fb) fb.innerHTML = errHtml;
   }
 };
 
@@ -3070,8 +3911,12 @@ window.askAiFeedback = async (qid, confirmRemote = false) => {
   const fb = document.getElementById(`fb_${qid}`);
   const q = (state.quizData?.questions || []).find((x) => x.id === qid);
   const ans = collectAnswer(q);
-  if (!String(ans || '').trim()) { fb.innerHTML = '<div class="feedback fb-bad">Write an answer first.</div>'; return; }
-  fb.innerHTML = `<div class="feedback fb-info">Requesting feedback from provider: <strong>${esc(state.config.provider)}</strong>...</div>`;
+  if (!String(ans || '').trim()) {
+    const msg = '<div class="feedback fb-bad">Write an answer first.</div>';
+    if (fb) fb.innerHTML = msg;
+    return;
+  }
+  if (fb) fb.innerHTML = `<div class="feedback fb-info">Requesting feedback from provider: <strong>${esc(state.config.provider)}</strong>...</div>`;
   try {
     const res = await api('/api/ai/assist', {
       method: 'POST',
@@ -3085,20 +3930,26 @@ window.askAiFeedback = async (qid, confirmRemote = false) => {
       },
     });
     if (res.needs_remote_confirm) {
-      fb.innerHTML = `<div class="feedback fb-info">
+      const html = `<div class="feedback fb-info">
         <div>${esc(res.error)}</div>
-        <button class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="askAiFeedback('${esc(qid)}', true)">Confirm &amp; Send Current Question Only (${esc(res.provider)})</button>
+        <button type="button" class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="askAiFeedback('${esc(qid)}', true)">Confirm &amp; Send Current Question Only (${esc(res.provider)})</button>
       </div>`;
+      state.quizExtraFeedback[qid] = html;
+      if (fb) fb.innerHTML = html;
       return;
     }
     if (res.passed !== null && res.passed !== undefined) state.selfChecked[qid] = !!res.passed;
     const tag = `${res.provider}${res.model ? ' / ' + res.model : ''}${res.cached ? ' [cached]' : ''}`;
-    fb.innerHTML = `<div class="feedback ${res.passed ? 'fb-ok' : 'fb-info'}">
+    const html = `<div class="feedback ${res.passed ? 'fb-ok' : 'fb-info'}">
       <div><strong>Provider:</strong> ${esc(tag)} ${res.score !== null && res.score !== undefined ? `· Score: ${res.score}/100` : ''}</div>
       <div style="margin-top:4px;">${esc(res.feedback || res.error)}</div>
     </div>`;
+    state.quizExtraFeedback[qid] = html;
+    if (fb) fb.innerHTML = html + renderQuizResultHtml(state.quizResultMap[qid]);
   } catch (e) {
-    fb.innerHTML = `<div class="feedback fb-bad">${esc(e.message)}</div>`;
+    const errHtml = `<div class="feedback fb-bad">${esc(e.message)}</div>`;
+    state.quizExtraFeedback[qid] = errHtml;
+    if (fb) fb.innerHTML = errHtml;
   }
 };
 
@@ -3109,6 +3960,7 @@ window.markSelfCheck = (qid, val) => {
 
 async function submitQuiz() {
   if (!state.quizData) return;
+  saveCurrentQuizAnswer();
   const answers = {};
   for (const q of state.quizData.questions) {
     answers[q.id] = collectAnswer(q);
@@ -3123,37 +3975,36 @@ async function submitQuiz() {
     },
   });
 
+  state.quizResults = res;
+  state.quizResultMap = {};
+  for (const r of res.results) state.quizResultMap[r.question_id] = r;
+
   const banner = document.getElementById('quiz-banner');
   banner.style.display = 'block';
-  banner.innerHTML = `<div class="feedback ${res.passed ? 'fb-ok' : 'fb-bad'}" style="margin-bottom:14px;">
+  banner.innerHTML = `<div class="feedback ${res.passed ? 'fb-ok' : 'fb-bad'}" style="margin-bottom:12px;">
     <div class="row-between">
       <div><strong>${res.passed ? 'PASSED' : 'NOT YET PASSED'}:</strong> ${res.score}/${res.total} (${res.pct}%)
       ${res.passed && res.unlocked_lesson ? ` — Unlocked: <strong>${esc(res.unlocked_lesson.title)}</strong>` : ''}</div>
-      ${res.passed && res.unlocked_lesson ? `<button class="btn btn-primary btn-sm" onclick="openLesson('${esc(state.activeTopicId)}','${esc(res.unlocked_lesson.lesson_id)}')">Next Chapter &rarr;</button>` : ''}
+      ${res.passed && res.unlocked_lesson ? `<button type="button" class="btn btn-primary btn-sm" onclick="openLesson('${esc(state.activeTopicId)}','${esc(res.unlocked_lesson.lesson_id)}')">Next Chapter &rarr;</button>` : ''}
     </div>
   </div>`;
 
-  for (const r of res.results) {
-    const fb = document.getElementById(`fb_${r.question_id}`);
-    if (!fb) continue;
-    let extra = '';
-    if (r.needs_review) {
-      extra = `<div class="row-gap" style="margin-top:8px;">
-        <span class="muted">Self-check against rubric/reference:</span>
-        <button class="btn btn-sm btn-primary" onclick="markSelfCheck('${esc(r.question_id)}', true)">Covered It</button>
-        <button class="btn btn-sm btn-danger" onclick="markSelfCheck('${esc(r.question_id)}', false)">Missed It</button>
-      </div>`;
-    }
-    fb.innerHTML = `<div class="feedback ${r.correct ? 'fb-ok' : (r.needs_review ? 'fb-info' : 'fb-bad')}">
-      <div><strong>${r.correct ? 'Correct' : (r.needs_review ? 'Review Required' : 'Incorrect')}</strong> — ${esc(r.feedback)}</div>
-      ${r.rubric ? `<div style="margin-top:4px;"><strong>Rubric:</strong> ${esc(r.rubric)}</div>` : ''}
-      ${r.explanation ? `<div style="margin-top:4px;"><strong>Explanation:</strong> ${esc(r.explanation)}</div>` : ''}
-      ${extra}
-    </div>`;
+  // If not yet passed and there is a self-check or missed item, jump to the first one needing attention
+  if (!res.passed) {
+    const needsIdx = state.quizData.questions.findIndex((q) => {
+      const r = state.quizResultMap[q.id];
+      return r && (r.needs_review || !r.correct);
+    });
+    if (needsIdx >= 0) state.quizIdx = needsIdx;
   }
+
+  renderCurrentQuizQuestion();
   loadReviewBadge();
+
+  if (res.passed) {
+    openSuccessRibbon(res);
+  }
 }
-document.getElementById('btn-submit-quiz').addEventListener('click', submitQuiz);
 
 async function loadReviewBadge() {
   try {
@@ -3332,6 +4183,19 @@ document.addEventListener('click', (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
+  // Flying Success Ribbon: Enter immediately advances to next chapter, Esc dismisses
+  const ribbonOpen = document.getElementById('quiz-success-ribbon')?.classList.contains('open');
+  if (ribbonOpen) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      triggerSuccessRibbon();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeSuccessRibbon();
+    }
+    return;
+  }
+
   if (ev.key === 'Escape') {
     clearSelectedBlocks();
     document.getElementById('fullview-modal')?.classList.remove('open');
@@ -3341,10 +4205,39 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
 
-  // Page turning on Lesson screen: N / ArrowRight -> next page, P / ArrowLeft -> previous page
   const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (document.querySelector('.modal-bg.open')) return;
+
+  // Quiz keyboard navigation: Left/Right (or P/N) step questions (last question forward -> submit); 1-9 select multiple choice
+  const quizActive = document.getElementById('screen-quiz')?.classList.contains('active');
+  if (quizActive && state.quizData && state.quizData.questions?.length) {
+    if (ev.key === 'ArrowRight' || ev.key === 'n' || ev.key === 'N') {
+      ev.preventDefault();
+      quizStepForward();
+      return;
+    }
+    if (ev.key === 'ArrowLeft' || ev.key === 'p' || ev.key === 'P') {
+      ev.preventDefault();
+      quizStepBack();
+      return;
+    }
+    if (/^[1-9]$/.test(ev.key)) {
+      const q = state.quizData.questions[state.quizIdx];
+      const ci = Number(ev.key) - 1;
+      if (q && q.type === 'select_one' && ci < (q.choices || []).length) {
+        const radio = document.querySelector(`input[name="q_${q.id}"][value="${ci}"]`);
+        if (radio) {
+          radio.checked = true;
+          state.quizAnswers[q.id] = ci;
+          updateQuizProgressChrome();
+        }
+      }
+      return;
+    }
+  }
+
+  // Page turning on Lesson screen: N / ArrowRight -> next page, P / ArrowLeft -> previous page
   const lessonActive = document.getElementById('screen-lesson')?.classList.contains('active');
   if (!lessonActive || !state.lessonData || state.lessonData.is_pdf) return;
 
