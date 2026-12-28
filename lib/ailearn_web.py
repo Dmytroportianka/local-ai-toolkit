@@ -1836,6 +1836,76 @@ INDEX_HTML = r"""<!DOCTYPE html>
     width: 76px;
     height: 76px;
   }
+  /* Top outer curled page corners (subtle at rest, lift smoothly on pointer hover) */
+  .page-corner-top {
+    bottom: auto;
+    top: 0;
+  }
+  .page-corner-top::before,
+  .page-corner-top::after {
+    bottom: auto;
+    top: 0;
+    width: 14px;
+    height: 14px;
+    opacity: 0.55;
+  }
+  .page-corner-top.page-corner-next::before {
+    background: linear-gradient(225deg, var(--stack-dark) 0%, var(--stack-mid) 44%, rgba(0, 0, 0, 0.32) 50%, transparent 51%);
+  }
+  .page-corner-top.page-corner-prev::before {
+    background: linear-gradient(135deg, var(--stack-dark) 0%, var(--stack-mid) 44%, rgba(0, 0, 0, 0.32) 50%, transparent 51%);
+  }
+  .page-corner-top.page-corner-next::after {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 7px;
+    background: linear-gradient(
+      225deg,
+      transparent 49.5%,
+      rgba(68, 36, 10, 0.28) 50%,
+      var(--page-base) 54%,
+      var(--page-warm) 74%,
+      var(--page-edge) 100%
+    );
+    box-shadow: -3px 3px 8px rgba(24, 10, 2, 0.26);
+  }
+  .page-corner-top.page-corner-prev::after {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 7px;
+    background: linear-gradient(
+      135deg,
+      transparent 49.5%,
+      rgba(68, 36, 10, 0.28) 50%,
+      var(--page-base) 54%,
+      var(--page-warm) 74%,
+      var(--page-edge) 100%
+    );
+    box-shadow: 3px 3px 8px rgba(24, 10, 2, 0.26);
+  }
+  .page-corner-top:hover::before,
+  .page-corner-top:focus-visible::before,
+  .page-corner-top:hover::after,
+  .page-corner-top:focus-visible::after {
+    width: 66px;
+    height: 66px;
+    opacity: 1;
+  }
+  .page-corner-top.page-corner-next:hover::after,
+  .page-corner-top.page-corner-next:focus-visible::after {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 14px;
+    box-shadow: -8px 8px 20px rgba(20, 8, 2, 0.42);
+  }
+  .page-corner-top.page-corner-prev:hover::after,
+  .page-corner-top.page-corner-prev:focus-visible::after {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 14px;
+    box-shadow: 8px 8px 20px rgba(20, 8, 2, 0.42);
+  }
+  .page-corner-top:active::before,
+  .page-corner-top:active::after {
+    width: 76px;
+    height: 76px;
+  }
   .page-corner-hint {
     position: absolute;
     bottom: 6px;
@@ -1850,10 +1920,59 @@ INDEX_HTML = r"""<!DOCTYPE html>
     transition: opacity 0.18s ease;
     z-index: 2;
   }
+  .page-corner-top .page-corner-hint { bottom: auto; top: 6px; }
   .page-corner-next .page-corner-hint { right: 6px; }
   .page-corner-prev .page-corner-hint { left: 6px; }
   .page-corner:hover .page-corner-hint,
   .page-corner:focus-visible .page-corner-hint { opacity: 0.95; }
+
+  /* Clickable Outer Page Margin Edge (between top & bottom corners — outside text column) */
+  .page-edge-turn {
+    position: absolute;
+    top: 78px;
+    bottom: 78px;
+    width: 30px;
+    z-index: 16;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    outline: none;
+    transition: background 0.18s ease;
+  }
+  .page-edge-turn:disabled {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .page-edge-turn-prev { left: 0; }
+  .page-edge-turn-next { right: 0; }
+  .page-edge-turn-prev:hover,
+  .page-edge-turn-prev:focus-visible {
+    background: linear-gradient(90deg, var(--accent-soft), transparent);
+  }
+  .page-edge-turn-next:hover,
+  .page-edge-turn-next:focus-visible {
+    background: linear-gradient(270deg, var(--accent-soft), transparent);
+  }
+  .page-edge-chevron {
+    font-family: var(--serif);
+    font-size: 1.35rem;
+    line-height: 1;
+    color: var(--muted);
+    opacity: 0;
+    transform: translateX(0);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    pointer-events: none;
+  }
+  .page-edge-turn:hover .page-edge-chevron,
+  .page-edge-turn:focus-visible .page-edge-chevron {
+    opacity: 0.85;
+  }
+  .page-edge-turn-prev:hover .page-edge-chevron { transform: translateX(-2px); }
+  .page-edge-turn-next:hover .page-edge-chevron { transform: translateX(2px); }
 
   .mobile-only-inline { display: inline-flex; }
   .mobile-only-corner { display: block; }
@@ -2061,10 +2180,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <div class="page-folio">
               <span id="lesson-folio-left"></span>
             </div>
-            <button type="button" class="page-corner page-corner-prev" id="btn-prev-lesson" aria-label="Previous page" title="Previous Page [P / ←]" disabled>
+            <button type="button" class="page-corner page-corner-top page-corner-prev lesson-turn-prev" aria-label="Previous page" title="Previous Page [P / ←]" disabled>
+              <span class="page-corner-hint">&larr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-prev lesson-turn-prev" aria-label="Previous page" title="Previous Page [P / ←]" disabled>
+              <span class="page-edge-chevron" aria-hidden="true">&lsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-prev lesson-turn-prev" id="btn-prev-lesson" aria-label="Previous page" title="Previous Page [P / ←]" disabled>
               <span class="page-corner-hint" id="corner-prev-hint">&larr;</span>
             </button>
-            <button type="button" class="page-corner page-corner-next mobile-only-corner" id="btn-next-lesson-mobile" aria-label="Next page" title="Next Page [N / →]" disabled>
+            <button type="button" class="page-corner page-corner-top page-corner-next mobile-only-corner lesson-turn-next" aria-label="Next page" title="Next Page [N / →]" disabled>
+              <span class="page-corner-hint">&rarr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-next mobile-only-corner lesson-turn-next" aria-label="Next page" title="Next Page [N / →]" disabled>
+              <span class="page-edge-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-next mobile-only-corner lesson-turn-next" id="btn-next-lesson-mobile" aria-label="Next page" title="Next Page [N / →]" disabled>
               <span class="page-corner-hint" id="corner-next-mobile-hint">&rarr;</span>
             </button>
           </div>
@@ -2072,7 +2203,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="book-page page-right">
             <div class="page-content" id="lesson-page-right-box">
               <div id="lesson-right-empty" class="muted" style="margin-top:8px;">
-                Grab the curled page corner (or press <strong>N</strong> / <strong>&rarr;</strong> and <strong>P</strong> / <strong>&larr;</strong>) to turn pages. Click any paragraph to Ask AI, jot a Note, expand Full View, or Copy context.
+                Grab any outer corner or page edge (or press <strong>N</strong> / <strong>&rarr;</strong> and <strong>P</strong> / <strong>&larr;</strong>) to turn pages. Click any paragraph to Ask AI, jot a Note, expand Full View, or Copy context.
               </div>
               <div id="lesson-right-view" style="display:none;">
                 <div class="md-body" id="lesson-md-right"></div>
@@ -2081,7 +2212,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <div class="page-folio">
               <span id="lesson-folio-right"></span>
             </div>
-            <button type="button" class="page-corner page-corner-next" id="btn-next-lesson" aria-label="Next page" title="Next Page [N / →]" disabled>
+            <button type="button" class="page-corner page-corner-top page-corner-next lesson-turn-next" aria-label="Next page" title="Next Page [N / →]" disabled>
+              <span class="page-corner-hint">&rarr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-next lesson-turn-next" aria-label="Next page" title="Next Page [N / →]" disabled>
+              <span class="page-edge-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-next lesson-turn-next" id="btn-next-lesson" aria-label="Next page" title="Next Page [N / →]" disabled>
               <span class="page-corner-hint" id="corner-next-hint">&rarr;</span>
             </button>
           </div>
@@ -2111,10 +2248,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <div class="page-folio">
               <span id="quiz-folio-counter">Q1 / 1</span>
             </div>
-            <button type="button" class="page-corner page-corner-prev" id="btn-quiz-prev" aria-label="Previous question" title="Previous Question [P / ←]">
+            <button type="button" class="page-corner page-corner-top page-corner-prev quiz-turn-prev" aria-label="Previous question" title="Previous Question [P / ←]">
+              <span class="page-corner-hint">&larr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-prev quiz-turn-prev" aria-label="Previous question" title="Previous Question [P / ←]">
+              <span class="page-edge-chevron" aria-hidden="true">&lsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-prev quiz-turn-prev" id="btn-quiz-prev" aria-label="Previous question" title="Previous Question [P / ←]">
               <span class="page-corner-hint" id="quiz-corner-prev-hint">&larr;</span>
             </button>
-            <button type="button" class="page-corner page-corner-next mobile-only-corner" id="btn-quiz-next-mobile" aria-label="Next question" title="Next Question [N / →]">
+            <button type="button" class="page-corner page-corner-top page-corner-next mobile-only-corner quiz-turn-next" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-corner-hint">&rarr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-next mobile-only-corner quiz-turn-next" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-edge-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-next mobile-only-corner quiz-turn-next" id="btn-quiz-next-mobile" aria-label="Next question" title="Next Question [N / →]">
               <span class="page-corner-hint" id="quiz-corner-next-mobile-hint">&rarr;</span>
             </button>
           </div>
@@ -2122,7 +2271,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="book-page page-right">
             <div class="page-content">
               <div id="quiz-right-empty" class="muted">
-                Answer each question one at a time, then turn the bottom-right corner on the final question to submit.
+                Answer each question one at a time, then turn the outer right edge or corner on the final question to submit.
               </div>
               <div id="quiz-right-view" style="display:none;">
                 <div id="quiz-banner" style="display:none;"></div>
@@ -2132,7 +2281,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <div class="page-folio">
               <span id="quiz-answered-summary" class="muted" style="font-size:0.8rem;">0 answered</span>
             </div>
-            <button type="button" class="page-corner page-corner-next" id="btn-quiz-next" aria-label="Next question" title="Next Question [N / →]">
+            <button type="button" class="page-corner page-corner-top page-corner-next quiz-turn-next" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-corner-hint">&rarr;</span>
+            </button>
+            <button type="button" class="page-edge-turn page-edge-turn-next quiz-turn-next" aria-label="Next question" title="Next Question [N / →]">
+              <span class="page-edge-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button type="button" class="page-corner page-corner-next quiz-turn-next" id="btn-quiz-next" aria-label="Next question" title="Next Question [N / →]">
               <span class="page-corner-hint" id="quiz-corner-next-hint">&rarr;</span>
             </button>
           </div>
@@ -3238,28 +3393,29 @@ function renderLessonSpread(turnDir = 0) {
   const atFirstSpread = state.lessonSpreadIdx === 0;
   const atLastSpread = state.lessonSpreadIdx >= totalSpreads - 1;
 
-  // Curled bottom-left corner: previous page or previous chapter
-  const prevBtn = document.getElementById('btn-prev-lesson');
-  const prevHint = document.getElementById('corner-prev-hint');
-  if (!atFirstSpread && !data.is_pdf) {
-    prevBtn.disabled = false;
-    prevBtn.title = 'Previous Page [P / \u2190]';
-    if (prevHint) prevHint.textContent = '\u2190';
-    prevBtn.onclick = () => turnLessonPage(-1);
-  } else if (data.prev_lesson_id) {
-    prevBtn.disabled = false;
-    prevBtn.title = 'Previous Chapter';
-    if (prevHint) prevHint.textContent = 'Ch.';
-    prevBtn.onclick = () => openLesson(state.activeTopicId, data.prev_lesson_id);
-  } else {
-    prevBtn.disabled = true;
-    prevBtn.title = '';
-    prevBtn.onclick = null;
-  }
+  // Top/bottom curled left corners + outer left page edge: previous page or previous chapter
+  document.querySelectorAll('.lesson-turn-prev').forEach((btn) => {
+    const hintEl = btn.querySelector('.page-corner-hint');
+    if (!atFirstSpread && !data.is_pdf) {
+      btn.disabled = false;
+      btn.title = 'Previous Page [P / \u2190]';
+      if (hintEl) hintEl.textContent = '\u2190';
+      btn.onclick = () => turnLessonPage(-1);
+    } else if (data.prev_lesson_id) {
+      btn.disabled = false;
+      btn.title = 'Previous Chapter';
+      if (hintEl) hintEl.textContent = 'Ch.';
+      btn.onclick = () => openLesson(state.activeTopicId, data.prev_lesson_id);
+    } else {
+      btn.disabled = true;
+      btn.title = '';
+      btn.onclick = null;
+    }
+  });
 
-  // Curled bottom-right corner: next page, next chapter, or chapter quiz
-  const applyNextCorner = (btn, hintEl) => {
-    if (!btn) return;
+  // Top/bottom curled right corners + outer right page edge: next page, next chapter, or chapter quiz
+  document.querySelectorAll('.lesson-turn-next').forEach((btn) => {
+    const hintEl = btn.querySelector('.page-corner-hint');
     if (!atLastSpread && !data.is_pdf) {
       btn.disabled = false;
       btn.title = 'Next Page [N / \u2192]';
@@ -3280,9 +3436,7 @@ function renderLessonSpread(turnDir = 0) {
       btn.title = data.next_locked ? 'Next chapter locked' : '';
       btn.onclick = null;
     }
-  };
-  applyNextCorner(document.getElementById('btn-next-lesson'), document.getElementById('corner-next-hint'));
-  applyNextCorner(document.getElementById('btn-next-lesson-mobile'), document.getElementById('corner-next-mobile-hint'));
+  });
 }
 
 let _activeFlipCleanup = null;
@@ -3697,24 +3851,21 @@ function updateQuizProgressChrome() {
   const counterEl = document.getElementById('quiz-folio-counter');
   if (counterEl) counterEl.textContent = `Q${state.quizIdx + 1} / ${qs.length}`;
 
-  const prevBtn = document.getElementById('btn-quiz-prev');
-  const prevHint = document.getElementById('quiz-corner-prev-hint');
   const isFirst = state.quizIdx <= 0;
   const isLast = state.quizIdx >= qs.length - 1;
 
-  if (prevBtn) {
-    prevBtn.disabled = false;
-    prevBtn.title = isFirst ? 'Back to Chapter [P / \u2190]' : 'Previous Question [P / \u2190]';
-    if (prevHint) prevHint.textContent = isFirst ? 'Ch.' : '\u2190';
-  }
-  const applyQuizNextCorner = (btn, hintEl) => {
-    if (!btn) return;
+  document.querySelectorAll('.quiz-turn-prev').forEach((btn) => {
+    btn.disabled = false;
+    btn.title = isFirst ? 'Back to Chapter [P / \u2190]' : 'Previous Question [P / \u2190]';
+    const hintEl = btn.querySelector('.page-corner-hint');
+    if (hintEl) hintEl.textContent = isFirst ? 'Ch.' : '\u2190';
+  });
+  document.querySelectorAll('.quiz-turn-next').forEach((btn) => {
     btn.disabled = !qs.length;
     btn.title = isLast ? 'Submit Quiz [N / \u2192]' : 'Next Question [N / \u2192]';
+    const hintEl = btn.querySelector('.page-corner-hint');
     if (hintEl) hintEl.textContent = isLast ? 'Submit' : '\u2192';
-  };
-  applyQuizNextCorner(document.getElementById('btn-quiz-next'), document.getElementById('quiz-corner-next-hint'));
-  applyQuizNextCorner(document.getElementById('btn-quiz-next-mobile'), document.getElementById('quiz-corner-next-mobile-hint'));
+  });
 }
 
 function quizStepBack() {
@@ -3848,9 +3999,8 @@ function renderCurrentQuizQuestion() {
   updateQuizProgressChrome();
 }
 
-document.getElementById('btn-quiz-prev')?.addEventListener('click', quizStepBack);
-document.getElementById('btn-quiz-next')?.addEventListener('click', quizStepForward);
-document.getElementById('btn-quiz-next-mobile')?.addEventListener('click', quizStepForward);
+document.querySelectorAll('.quiz-turn-prev').forEach((b) => b.addEventListener('click', quizStepBack));
+document.querySelectorAll('.quiz-turn-next').forEach((b) => b.addEventListener('click', quizStepForward));
 
 async function openQuiz(topicId, lessonId) {
   const data = await api(`/api/quiz?topic=${encodeURIComponent(topicId)}&lesson=${encodeURIComponent(lessonId)}`);
@@ -4205,12 +4355,31 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
 
-  const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (document.querySelector('.modal-bg.open')) return;
 
-  // Quiz keyboard navigation: Left/Right (or P/N) step questions (last question forward -> submit); 1-9 select multiple choice
+  const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+  const inputType = tag === 'INPUT' ? String(ev.target.type || '').toLowerCase() : '';
+  const isTextTyping = tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !['radio', 'checkbox'].includes(inputType));
+
+  // Quiz Enter shortcut: when current question is answered/checked, Enter moves to next question (or submits on last)
   const quizActive = document.getElementById('screen-quiz')?.classList.contains('active');
+  if (quizActive && ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && tag !== 'TEXTAREA' && tag !== 'BUTTON' && tag !== 'A') {
+    const qs = state.quizData?.questions || [];
+    const q = qs[state.quizIdx];
+    if (q) {
+      saveCurrentQuizAnswer();
+      if (isQuestionAnswered(q)) {
+        ev.preventDefault();
+        try { document.activeElement?.blur(); } catch {}
+        quizStepForward();
+        return;
+      }
+    }
+  }
+
+  if (isTextTyping || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+  // Quiz keyboard navigation: Left/Right (or P/N) step questions (last question forward -> submit); 1-9 select multiple choice
   if (quizActive && state.quizData && state.quizData.questions?.length) {
     if (ev.key === 'ArrowRight' || ev.key === 'n' || ev.key === 'N') {
       ev.preventDefault();
