@@ -576,6 +576,33 @@ class TestObsidianHelpers(unittest.TestCase):
             self.assertTrue(os.path.exists(future_abs))
             self.assertTrue(os.path.exists(review_only_abs))
 
+    def test_prune_expired_notes_and_backlink_cleanup_skip_learn_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            os.makedirs(os.path.join(vault, "travel"))
+            os.makedirs(os.path.join(vault, "learn", "pack", "lessons"))
+            ref = date(2026, 12, 26)
+            yesterday = (ref - timedelta(days=1)).isoformat()
+
+            due_abs = os.path.join(vault, "travel", "Old Trip.md")
+            lesson_abs = os.path.join(vault, "learn", "pack", "lessons", "01-intro.md")
+            with open(due_abs, "w", encoding="utf-8") as f:
+                f.write(f"---\ntitle: Old Trip\ndelete_after: {yesterday}\n---\n\nDone.\n")
+            lesson_orig = (
+                f"---\ntitle: Intro\ndelete_after: {yesterday}\n---\n\n"
+                "Lesson content referencing [[Old Trip]].\n\n## Related\n- [[Old Trip]] — example\n"
+            )
+            with open(lesson_abs, "w", encoding="utf-8") as f:
+                f.write(lesson_orig)
+
+            pruned = local_ai_kb.prune_expired_notes(vault, today=ref, dry_run=False, clean_backlinks=True)
+            self.assertEqual([p["rel_path"] for p in pruned], ["travel/Old Trip.md"])
+            self.assertFalse(os.path.exists(due_abs))
+            # Learning lesson was neither pruned nor edited by backlink cleanup
+            self.assertTrue(os.path.exists(lesson_abs))
+            with open(lesson_abs, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), lesson_orig)
+
 
 class TestSqids(unittest.TestCase):
     def test_spec_vectors_and_roundtrip(self) -> None:

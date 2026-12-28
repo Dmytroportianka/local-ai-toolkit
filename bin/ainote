@@ -142,12 +142,12 @@ def usage(file=sys.stdout) -> None:
         "      --install-diary-timer [HH:MM]\n"
         "                              Install daily systemd user timer for --notify-diary (default: 20:00)\n"
         "      --uninstall-diary-timer Remove installed daily diary systemd user timer\n"
-        "      --review, --garden      Run periodic deep vault review/prune with agy or another strong model\n"
+        "      --review, --garden      Run periodic deep vault review/prune with agy or another strong model (excludes learn/)\n"
         "      --agent NAME            With --review: auto (default), agy, claude, opencode, or local\n"
         "      --print-prompt          With --review: print the generated vault review prompt without launching agent\n"
         "      --mark-reviewed         With --review: mark vault as reviewed today without launching agent\n"
         "      --learn [LESSON]        Sequential lesson study + quiz mode from <vault>/learn/ (unlock next by passing)\n"
-        "      --learn-dir DIR         Override lessons directory (default: <vault>/learn)\n"
+        "      --learn-dir DIR         Override lessons directory (default: <vault>/learn; excluded from --review/--prune)\n"
         "      --viewer NAME           With --learn: auto (glow for .md, tdf for .pdf), glow, tdf, less, or cat\n"
         "      --quiz-only             With --learn: skip opening viewer and go straight to the lesson quiz\n"
         "      --reset                 With --learn: reset progress (all lessons, or specify a lesson)\n"
@@ -741,14 +741,26 @@ def parse_args(argv: list[str]) -> dict:
     return opts
 
 
-def scan_vault(vault_dir: str) -> tuple[list[str], list[dict]]:
+def scan_vault(
+    vault_dir: str,
+    exclude_dirs: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> tuple[list[str], list[dict]]:
     if not os.path.isdir(vault_dir):
         return [], []
 
+    excluded = local_ai_kb.normalize_excluded_dirs(exclude_dirs)
     folders: list[str] = []
     notes: list[dict] = []
     for root, dirs, files in os.walk(vault_dir):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if excluded and local_ai_kb.is_path_excluded(root, excluded):
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and not (excluded and local_ai_kb.is_path_excluded(os.path.join(root, d), excluded))
+        )
         rel_dir = os.path.relpath(root, vault_dir)
         if rel_dir != ".":
             folders.append(rel_dir)
@@ -1902,10 +1914,12 @@ def run_list_mode(vault_dir: str) -> None:
 
 def run_prune_mode(opts: dict) -> list[dict]:
     vault_dir = opts["vault"]
+    learn_dir = resolve_learn_dir(vault_dir, opts.get("learn_dir"))
     pruned = local_ai_kb.prune_expired_notes(
         vault_dir=vault_dir,
         dry_run=opts["dry_run"],
         clean_backlinks=not opts["no_backlinks"],
+        exclude_dirs=[learn_dir],
     )
     if not pruned:
         print("No expired auto-delete notes to prune.")
@@ -2116,7 +2130,8 @@ def run_link_mode(opts: dict) -> None:
 
 def run_check_expiry_mode(opts: dict) -> None:
     vault_dir = opts["vault"]
-    _, notes = scan_vault(vault_dir)
+    learn_dir = resolve_learn_dir(vault_dir, opts.get("learn_dir"))
+    _, notes = scan_vault(vault_dir, exclude_dirs=[learn_dir])
     if not notes:
         print(f"No Markdown notes found in {vault_dir}.")
         return
@@ -2448,12 +2463,14 @@ def run_events_mode(opts: dict, today: date | None = None, now: datetime | None 
         return 0
 
     reported = 0
+    learn_dir = resolve_learn_dir(vault_dir, opts.get("learn_dir"))
     prune_dry = opts["dry_run"] or opts["no_prune"]
     pruned = local_ai_kb.prune_expired_notes(
         vault_dir=vault_dir,
         today=ref,
         dry_run=prune_dry,
         clean_backlinks=not opts["no_backlinks"],
+        exclude_dirs=[learn_dir],
     )
     pruned_paths = {item["abs_path"] for item in pruned}
     for item in pruned:
@@ -2474,7 +2491,7 @@ def run_events_mode(opts: dict, today: date | None = None, now: datetime | None 
                 detail += f" (cleaned backlinks in: {', '.join(item['cleaned_backlinks'])})"
         print(f"{tag_c} {item['rel_path']} — {detail}")
 
-    _, notes = scan_vault(vault_dir)
+    _, notes = scan_vault(vault_dir, exclude_dirs=[learn_dir])
     active_events: list[tuple[int, str, dict]] = []
     review_items: list[tuple[int, str, dict]] = []
 
@@ -3061,14 +3078,48 @@ def run_uninstall_diary_timer_mode(opts: dict) -> None:
     print(f"Removed daily diary timer from {unit_dir}")
 
 
+def _excluded_rel_dirs_in_vault(
+    vault_dir: str,
+    exclude_dirs: list[str] | tuple[str, ...] | set[str] | None,
+) -> list[str]:
+    if not exclude_dirs:
+        return []
+    vault_abs = os.path.abspath(os.path.expanduser(vault_dir))
+    vault_real = os.path.realpath(vault_abs)
+    rels: list[str] = []
+    seen: set[str] = set()
+    for raw in exclude_dirs:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        t_abs = os.path.abspath(os.path.expanduser(s))
+        t_real = os.path.realpath(t_abs)
+        matched_rel: str | None = None
+        for v_base, t_path in ((vault_abs, t_abs), (vault_real, t_real)):
+            try:
+                if os.path.commonpath([v_base, t_path]) == v_base:
+                    rel = os.path.relpath(t_path, v_base).replace("\\", "/")
+                    if rel not in (".", ""):
+                        matched_rel = rel.rstrip("/") + "/"
+                        break
+            except ValueError:
+                continue
+        if matched_rel and matched_rel not in seen:
+            seen.add(matched_rel)
+            rels.append(matched_rel)
+    return rels
+
+
 def build_vault_review_prompt(
     vault_dir: str,
     notes: list[dict],
     today: date,
     resources: dict[str, str],
+    excluded_rel_dirs: list[str] | None = None,
 ) -> str:
     today_str = today.isoformat()
     res_list = ", ".join(resources.keys()) if resources else "time, money, energy, focus, health, knowledge, skills, relationships, career, network, equipment"
+    excl_dirs = [d for d in (excluded_rel_dirs or []) if d]
 
     inv_lines: list[str] = []
     for n in notes[:150]:
@@ -3089,9 +3140,19 @@ def build_vault_review_prompt(
     extra_note = f"\n(...and {len(notes) - 150} more notes in {vault_dir})" if len(notes) > 150 else ""
     inventory = "\n".join(inv_lines) + extra_note if inv_lines else "(vault is empty)"
 
+    excl_header = ""
+    excl_rule = ""
+    if excl_dirs:
+        excl_fmt = ", ".join(f"`{d}`" for d in excl_dirs)
+        excl_header = f" (excluded learning materials: {excl_fmt})"
+        excl_rule = (
+            f"- **Exclude learning materials ({excl_fmt})**: Structured `ailearn` lessons, courses, quizzes, and packs under {excl_fmt} "
+            f"are intentionally out of scope. Do **not** read, audit, retag, merge, move, or delete any files under {excl_fmt}.\n"
+        )
+
     return (
         f"You are auditing and gardening my personal Obsidian/ainote vault at `{vault_dir}`.\n"
-        f"Today's date is {today_str}. Total notes: {len(notes)}.\n\n"
+        f"Today's date is {today_str}. Total notes in scope: {len(notes)}{excl_header}.\n\n"
         f"Predefined resources taxonomy: {res_list}\n\n"
         "Please review the notes (read files directly inside the vault as needed) and audit for:\n"
         "1. **Expired / obsolete notes & past events**: events whose date has passed, completed todos, or outdated temporary notes that should be deleted or given a `delete_after: YYYY-MM-DD` frontmatter field.\n"
@@ -3100,6 +3161,7 @@ def build_vault_review_prompt(
         "4. **Tags & resource tagging (`uses_resources` / `grows_resources`)**: under-tagged notes or active/project/diary notes missing `uses_resources`, `grows_resources`, and matching `uses:<res>` / `grows:<res>` tags.\n"
         "5. **Broken or missing `[[wikilinks]]`**: dangling links or high-value missing links.\n\n"
         "Safety rules:\n"
+        f"{excl_rule}"
         "- Present a concise, numbered cleanup plan grouped by action (Delete, Merge, Update/Retag, Add delete_after) and **ask for my confirmation before modifying or deleting any note**.\n"
         "- When deleting notes after approval, use `ainote --delete <relpath> --yes` so `~/.cache/aisearch/index.sqlite` and `## Related` backlinks stay clean.\n\n"
         f"Current vault inventory:\n{inventory}\n"
@@ -3149,13 +3211,17 @@ def run_review_mode(opts: dict, today: date | None = None) -> None:
         print(f"Marked vault as reviewed on {today_str}.")
         return
 
-    _, notes = scan_vault(vault_dir)
+    learn_dir = resolve_learn_dir(vault_dir, opts.get("learn_dir"))
+    excluded_dirs = [learn_dir]
+    excluded_rel = _excluded_rel_dirs_in_vault(vault_dir, excluded_dirs)
+    _, notes = scan_vault(vault_dir, exclude_dirs=excluded_dirs)
     if not notes:
-        print(f"No Markdown notes found in {vault_dir}.")
+        excl_note = f" (excluding {', '.join(excluded_rel)})" if excluded_rel else ""
+        print(f"No Markdown notes found in {vault_dir}{excl_note}.")
         return
 
     resources = local_ai_kb.load_resource_taxonomy()
-    prompt = build_vault_review_prompt(vault_dir, notes, ref, resources)
+    prompt = build_vault_review_prompt(vault_dir, notes, ref, resources, excluded_rel_dirs=excluded_rel)
 
     if opts.get("print_prompt"):
         print(prompt, end="")
@@ -3194,7 +3260,8 @@ def run_review_mode(opts: dict, today: date | None = None) -> None:
         print(prompt, end="")
         return
 
-    print(f"Launching {agent_name} to review {len(notes)} notes in {vault_dir}...", file=sys.stderr)
+    excl_msg = f" (excluding {', '.join(excluded_rel)})" if excluded_rel else ""
+    print(f"Launching {agent_name} to review {len(notes)} notes in {vault_dir}{excl_msg}...", file=sys.stderr)
     res = subprocess.run(cmd, check=False)
     if res.returncode == 0:
         state = load_ainote_state()
@@ -3451,6 +3518,7 @@ def main() -> None:
                 vault_dir=vault_dir,
                 dry_run=False,
                 clean_backlinks=not opts["no_backlinks"],
+                exclude_dirs=[resolve_learn_dir(vault_dir, opts.get("learn_dir"))],
             )
             if lazy_pruned:
                 names = ", ".join(p["rel_path"] for p in lazy_pruned)

@@ -1495,12 +1495,54 @@ def _refresh_sqlite_note(conn: sqlite3.Connection, abs_path: str, new_text: str)
     )
 
 
+def normalize_excluded_dirs(
+    exclude_dirs: list[str] | tuple[str, ...] | set[str] | None,
+) -> tuple[str, ...]:
+    """Normalize directory paths (both abspath and realpath) for exclusion checks."""
+    if not exclude_dirs:
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in exclude_dirs:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        expanded = os.path.expanduser(s)
+        for cand in (os.path.abspath(expanded), os.path.realpath(expanded)):
+            if cand and cand not in seen:
+                seen.add(cand)
+                out.append(cand)
+    return tuple(out)
+
+
+def is_path_excluded(
+    path: str,
+    excluded_dirs: tuple[str, ...] | list[str] | set[str],
+) -> bool:
+    """Return True if path equals or lives inside any directory in excluded_dirs."""
+    if not excluded_dirs:
+        return False
+    p_abs = os.path.abspath(path)
+    p_real = os.path.realpath(path)
+    for ex in excluded_dirs:
+        if not ex:
+            continue
+        for cand in (p_abs, p_real):
+            try:
+                if os.path.commonpath([cand, ex]) == ex:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def delete_note_file(
     abs_path: str,
     vault_dir: str,
     conn: sqlite3.Connection | None = None,
     clean_backlinks: bool = True,
     dry_run: bool = False,
+    exclude_backlink_dirs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict:
     """Delete a Markdown note inside vault_dir, removing SQLite index rows and ## Related backlinks."""
     vault_real = os.path.realpath(vault_dir)
@@ -1513,6 +1555,10 @@ def delete_note_file(
     rel_path = os.path.relpath(abs_path, vault_dir)
     stem = os.path.splitext(os.path.basename(abs_path))[0]
     cleaned_backlinks: list[str] = []
+    if exclude_backlink_dirs is None:
+        excluded_bl = normalize_excluded_dirs([resolve_learn_dir(vault_dir)])
+    else:
+        excluded_bl = normalize_excluded_dirs(exclude_backlink_dirs)
 
     own_conn = False
     db_conn = conn
@@ -1527,7 +1573,15 @@ def delete_note_file(
         if clean_backlinks and os.path.isdir(vault_dir):
             stem_l = stem.lower()
             for root, dirs, files in os.walk(vault_dir):
-                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                if excluded_bl and is_path_excluded(root, excluded_bl):
+                    dirs[:] = []
+                    continue
+                dirs[:] = sorted(
+                    d
+                    for d in dirs
+                    if not d.startswith(".")
+                    and not (excluded_bl and is_path_excluded(os.path.join(root, d), excluded_bl))
+                )
                 for fname in sorted(files):
                     if fname.startswith(".") or not fname.lower().endswith(".md"):
                         continue
@@ -1588,16 +1642,30 @@ def prune_expired_notes(
     dry_run: bool = False,
     clean_backlinks: bool = True,
     conn: sqlite3.Connection | None = None,
+    exclude_dirs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> list[dict]:
     """Delete notes whose frontmatter delete_after date has strictly passed (today > delete_after)."""
     resolved_vault = get_notes_dir(vault_dir)
     if not os.path.isdir(resolved_vault):
         return []
 
+    if exclude_dirs is None:
+        excluded = normalize_excluded_dirs([resolve_learn_dir(resolved_vault)])
+    else:
+        excluded = normalize_excluded_dirs(exclude_dirs)
+
     ref = today or date.today()
     due_notes: list[dict] = []
     for root, dirs, files in os.walk(resolved_vault):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if excluded and is_path_excluded(root, excluded):
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and not (excluded and is_path_excluded(os.path.join(root, d), excluded))
+        )
         for fname in sorted(files):
             if fname.startswith(".") or not fname.lower().endswith(".md"):
                 continue
@@ -1642,6 +1710,7 @@ def prune_expired_notes(
                 conn=db_conn,
                 clean_backlinks=clean_backlinks,
                 dry_run=dry_run,
+                exclude_backlink_dirs=excluded,
             )
             res["title"] = item["title"]
             res["delete_after"] = item["delete_after"]

@@ -1618,6 +1618,107 @@ class TestAinoteCli(unittest.TestCase):
                     ainote_mod.run_learn_mode(ainote_mod.parse_args(["--learn", "--reset", "-d", vault]), today=ref)
                 self.assertEqual(ainote_mod.get_learn_progress(ainote_mod.load_ainote_state(), learn_dir), {})
 
+    def test_review_events_and_prune_exclude_learning_materials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            state_file = os.path.join(tmp, "ainote_state.json")
+            os.makedirs(os.path.join(vault, "thoughts"))
+            os.makedirs(os.path.join(vault, "learn", "00-starter", "lessons"))
+            os.makedirs(os.path.join(vault, "learn", "ai-engineering"))
+            os.makedirs(os.path.join(vault, "custom-study"))
+            ref = date(2026, 12, 28)
+
+            # 2 personal notes (below REVIEW_MIN_NOTES=5)
+            with open(os.path.join(vault, "thoughts", "Idea.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Idea\ntags: [notes]\n---\n\nPersonal thought.\n")
+            with open(os.path.join(vault, "thoughts", "Old Event.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Old Event\ntags: [notes]\ndelete_after: 2026-12-20\n---\n\nPast event.\n")
+
+            # 6 learning materials under learn/ (would exceed REVIEW_MIN_NOTES if counted)
+            for idx in range(1, 5):
+                with open(os.path.join(vault, "learn", "00-starter", "lessons", f"0{idx}-lesson.md"), "w", encoding="utf-8") as f:
+                    f.write(f"# Lesson {idx}\n\nStarter lesson body.\n")
+            with open(os.path.join(vault, "learn", "00-starter", "sources.md"), "w", encoding="utf-8") as f:
+                f.write("# Sources\n\n- Reference.\n")
+            with open(os.path.join(vault, "learn", "ai-engineering", "01-evals.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Evals\ntags: [learning]\ndelete_after: 2026-12-01\nexpires: 2026-12-01\n---\n\nEval guide.\n")
+            with open(os.path.join(vault, "custom-study", "01-topic.md"), "w", encoding="utf-8") as f:
+                f.write("# Custom Study\n\nTopic material.\n")
+
+            with mock.patch.dict(os.environ, {"AINOTE_STATE_FILE": state_file}, clear=False):
+                # 1. --review --print-prompt excludes learn/ from inventory & adds explicit exclusion rule
+                out_pr = io.StringIO()
+                with mock.patch("sys.stdout", out_pr):
+                    ainote_mod.run_review_mode(ainote_mod.parse_args(["--review", "--print-prompt", "-d", vault]), today=ref)
+                prompt = out_pr.getvalue()
+                self.assertIn("thoughts/Idea.md", prompt)
+                self.assertIn("Total notes in scope: 3 (excluded learning materials: `learn/`)", prompt)
+                self.assertIn("Exclude learning materials (`learn/`)", prompt)
+                self.assertNotIn("learn/00-starter/lessons/01-lesson.md", prompt)
+                self.assertNotIn("learn/00-starter/sources.md", prompt)
+                self.assertNotIn("learn/ai-engineering/01-evals.md", prompt)
+
+                # 2. --review --agent agy passes the filtered prompt excluding learn/
+                fake_run = mock.Mock(returncode=0)
+                err_agy = io.StringIO()
+                with (
+                    mock.patch.object(ainote_mod.shutil, "which", side_effect=lambda name: "/usr/local/bin/agy" if name == "agy" else None),
+                    mock.patch.object(ainote_mod.subprocess, "run", return_value=fake_run) as m_run,
+                    mock.patch("sys.stderr", err_agy),
+                ):
+                    ainote_mod.run_review_mode(ainote_mod.parse_args(["--review", "--agent", "agy", "-d", vault]), today=ref)
+                launched_prompt = m_run.call_args[0][0][-1]
+                self.assertNotIn("learn/ai-engineering/01-evals.md", launched_prompt)
+                self.assertIn("Exclude learning materials (`learn/`)", launched_prompt)
+                self.assertIn("(excluding learn/)", err_agy.getvalue())
+
+                # 3. Custom --learn-dir inside vault excludes that directory instead
+                out_custom = io.StringIO()
+                with mock.patch("sys.stdout", out_custom):
+                    ainote_mod.run_review_mode(
+                        ainote_mod.parse_args(["--review", "--print-prompt", "-d", vault, "--learn-dir", os.path.join(vault, "custom-study")]),
+                        today=ref,
+                    )
+                self.assertNotIn("custom-study/01-topic.md", out_custom.getvalue())
+                self.assertIn("Exclude learning materials (`custom-study/`)", out_custom.getvalue())
+
+                # 4. --events does not prune learn/ or count learn/ toward [REVIEW DUE], while still showing [LEARN]
+                os.remove(state_file)
+                out_ev = io.StringIO()
+                with mock.patch("sys.stdout", out_ev):
+                    ainote_mod.run_events_mode(
+                        ainote_mod.parse_args(["--events", "--no-diary-nudge", "-d", vault]),
+                        today=ref,
+                    )
+                ev_txt = out_ev.getvalue()
+                self.assertIn("thoughts/Old Event.md", ev_txt)
+                self.assertNotIn("learn/ai-engineering/01-evals.md", ev_txt)
+                self.assertNotIn("[REVIEW DUE]", ev_txt)
+                self.assertIn("[LEARN]", ev_txt)
+                self.assertTrue(os.path.isfile(os.path.join(vault, "learn", "ai-engineering", "01-evals.md")))
+                self.assertFalse(os.path.exists(os.path.join(vault, "thoughts", "Old Event.md")))
+
+                # 5. --check-expiry --fast ignores learn/ files
+                out_exp = io.StringIO()
+                with mock.patch("sys.stdout", out_exp):
+                    ainote_mod.run_check_expiry_mode(ainote_mod.parse_args(["--check-expiry", "--fast", "-d", vault]))
+                self.assertNotIn("learn/ai-engineering/01-evals.md", out_exp.getvalue())
+
+                # 6. Vault containing ONLY learn/ notes reports empty scope and does not launch agy
+                learn_only_vault = os.path.join(tmp, "learn_only")
+                os.makedirs(os.path.join(learn_only_vault, "learn", "rust"))
+                with open(os.path.join(learn_only_vault, "learn", "rust", "01-basics.md"), "w", encoding="utf-8") as f:
+                    f.write("# Basics\n\nRust.\n")
+                out_empty = io.StringIO()
+                with (
+                    mock.patch("sys.stdout", out_empty),
+                    mock.patch.object(ainote_mod.subprocess, "run") as m_no_run,
+                ):
+                    ainote_mod.run_review_mode(ainote_mod.parse_args(["--review", "--agent", "agy", "-d", learn_only_vault]), today=ref)
+                self.assertIn("No Markdown notes found", out_empty.getvalue())
+                self.assertIn("excluding learn/", out_empty.getvalue())
+                self.assertEqual(m_no_run.call_count, 0)
+
     def test_ailearn_topics_browser_and_id_or_topic_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vault = os.path.join(tmp, "vault")
