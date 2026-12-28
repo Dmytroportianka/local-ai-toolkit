@@ -2778,6 +2778,11 @@ function toRoman(num) {
   return out;
 }
 
+function stripLeadingNum(title) {
+  const s = String(title || '').trim();
+  return s.replace(/^\d+\s*[.):-]\s+/, '').trim() || s;
+}
+
 function renderSelectedTopicChapters() {
   const panel = document.getElementById('topics-chapters-panel');
   const head = document.getElementById('toc-right-head');
@@ -2798,7 +2803,7 @@ function renderSelectedTopicChapters() {
 
   const pips = t.lessons.map((ls, idx) => {
     const cls = ls.state === 'DONE' ? 'filled' : ls.state === 'NEXT' ? 'current' : '';
-    return `<span class="pip ${cls}" title="${esc(`${idx + 1}. ${ls.title} (${ls.state})`)}"></span>`;
+    return `<span class="pip ${cls}" title="${esc(`${idx + 1}. ${stripLeadingNum(ls.title)} (${ls.state})`)}"></span>`;
   }).join('');
 
   const nextLesson = t.lessons.find((ls) => ls.state === 'NEXT') || t.lessons[0];
@@ -2876,7 +2881,7 @@ function renderTocLeft() {
       return `<button type="button" class="toc-chapter-row ${rowCls}" ${locked ? 'disabled' : ''} onclick="openLesson('${esc(t.id)}','${esc(ls.lesson_id)}')">
         <span class="toc-ch-mark ${markCls}" aria-hidden="true">${markGlyph}</span>
         <span class="toc-ch-num">${String(idx + 1).padStart(2, '0')}.</span>
-        <span class="toc-ch-title">${esc(ls.title)}</span>
+        <span class="toc-ch-title">${esc(stripLeadingNum(ls.title))}</span>
         <span class="toc-leader"></span>
         <span class="toc-ch-meta">${rightLabel}</span>
       </button>`;
