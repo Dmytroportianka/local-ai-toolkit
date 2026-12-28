@@ -528,6 +528,17 @@ def open_ailearn_db(readonly: bool = False) -> sqlite3.Connection:
             response_json TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS reading_positions (
+            vault_key TEXT NOT NULL,
+            topic_id TEXT NOT NULL,
+            lesson_id TEXT NOT NULL,
+            first_block_idx INTEGER NOT NULL DEFAULT 0,
+            last_block_idx INTEGER NOT NULL DEFAULT 0,
+            first_snippet TEXT NOT NULL DEFAULT '',
+            last_snippet TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (vault_key, topic_id, lesson_id)
+        );
         """
     )
     return conn
@@ -889,6 +900,107 @@ def save_lesson_notes(
             pass
 
     return {"notes_md": notes_md, "confusing": clean_confusing, "updated_at": now_iso}
+
+
+def get_reading_position(learn_dir: str, topic_id: str, lesson_id: str) -> dict | None:
+    vkey = _vault_key(learn_dir)
+    conn = open_ailearn_db(readonly=False)
+    try:
+        row = conn.execute(
+            """
+            SELECT first_block_idx, last_block_idx, first_snippet, last_snippet, updated_at
+            FROM reading_positions
+            WHERE vault_key=? AND topic_id=? AND lesson_id=?
+            """,
+            (vkey, topic_id, lesson_id),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {
+        "topic_id": topic_id,
+        "lesson_id": lesson_id,
+        "first_block_idx": int(row[0]),
+        "last_block_idx": int(row[1]),
+        "first_snippet": row[2] or "",
+        "last_snippet": row[3] or "",
+        "updated_at": row[4] or "",
+    }
+
+
+def get_last_reading_position(learn_dir: str) -> dict | None:
+    vkey = _vault_key(learn_dir)
+    conn = open_ailearn_db(readonly=False)
+    try:
+        row = conn.execute(
+            """
+            SELECT topic_id, lesson_id, first_block_idx, last_block_idx, first_snippet, last_snippet, updated_at
+            FROM reading_positions
+            WHERE vault_key=?
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (vkey,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {
+        "topic_id": row[0],
+        "lesson_id": row[1],
+        "first_block_idx": int(row[2]),
+        "last_block_idx": int(row[3]),
+        "first_snippet": row[4] or "",
+        "last_snippet": row[5] or "",
+        "updated_at": row[6] or "",
+    }
+
+
+def save_reading_position(
+    learn_dir: str,
+    topic_id: str,
+    lesson_id: str,
+    first_block_idx: int,
+    last_block_idx: int,
+    first_snippet: str = "",
+    last_snippet: str = "",
+) -> dict:
+    vkey = _vault_key(learn_dir)
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    f_idx = max(0, int(first_block_idx))
+    l_idx = max(f_idx, int(last_block_idx))
+    f_snip = str(first_snippet or "").strip()[:160]
+    l_snip = str(last_snippet or "").strip()[:160]
+    conn = open_ailearn_db(readonly=False)
+    try:
+        conn.execute(
+            """
+            INSERT INTO reading_positions
+                (vault_key, topic_id, lesson_id, first_block_idx, last_block_idx, first_snippet, last_snippet, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(vault_key, topic_id, lesson_id) DO UPDATE SET
+                first_block_idx=excluded.first_block_idx,
+                last_block_idx=excluded.last_block_idx,
+                first_snippet=excluded.first_snippet,
+                last_snippet=excluded.last_snippet,
+                updated_at=excluded.updated_at
+            """,
+            (vkey, topic_id, lesson_id, f_idx, l_idx, f_snip, l_snip, now_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "topic_id": topic_id,
+        "lesson_id": lesson_id,
+        "first_block_idx": f_idx,
+        "last_block_idx": l_idx,
+        "first_snippet": f_snip,
+        "last_snippet": l_snip,
+        "updated_at": now_iso,
+    }
 
 
 # ---------------------------------------------------------------------------

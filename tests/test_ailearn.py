@@ -456,6 +456,33 @@ class TestAilearnPackInstallAndWebapp(unittest.TestCase):
                     self.assertEqual(st, 200)
                     self.assertEqual(saved_notes["confusing"], ["q8_0 KV cache sizing"])
 
+                    # 5b. Save & restore viewport-independent reading position (first & last visible block + snippets)
+                    st, saved_pos = req_json(
+                        "POST",
+                        "/api/reading-position",
+                        {
+                            "topic_id": "local-ai-basics",
+                            "lesson_id": "01-loopback-and-models",
+                            "first_block_idx": 3,
+                            "last_block_idx": 7,
+                            "first_snippet": "Matching Model Size to Hardware",
+                            "last_snippet": "KV cache quantization",
+                        },
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(saved_pos["first_block_idx"], 3)
+                    self.assertEqual(saved_pos["last_block_idx"], 7)
+
+                    st, l1_again = req_json("GET", "/api/lesson?topic=local-ai-basics&lesson=01-loopback-and-models")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(l1_again["reading_position"]["first_block_idx"], 3)
+                    self.assertEqual(l1_again["reading_position"]["first_snippet"], "Matching Model Size to Hardware")
+
+                    st, top_resume = req_json("GET", "/api/topics")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(top_resume["last_reading"]["lesson_id"], "01-loopback-and-models")
+                    self.assertEqual(top_resume["last_reading"]["first_block_idx"], 3)
+
                     # 6. GET /api/quiz must NOT leak correct answers
                     st, qz = req_json("GET", "/api/quiz?topic=local-ai-basics&lesson=01-loopback-and-models")
                     self.assertEqual(st, 200)
@@ -513,6 +540,52 @@ class TestAilearnPackInstallAndWebapp(unittest.TestCase):
                     st, cfg1 = req_json("POST", "/api/config", {"provider": "local", "allow_remote": False})
                     self.assertEqual(st, 200)
                     self.assertEqual(cfg1["provider"], "local")
+
+                    # 10. Hover Ask-AI (/api/ai/assist explain_excerpt) respects mock command provider & remote privacy guard
+                    mock_script = os.path.join(tmp, "mock_explain.py")
+                    with open(mock_script, "w", encoding="utf-8") as mf:
+                        mf.write("import sys; _ = sys.stdin.read(); print('Loopback keeps traffic on your own machine.')\n")
+                    st, _ = req_json(
+                        "POST",
+                        "/api/config",
+                        {"provider": "command", "model": "mock", "command": f"{sys.executable} {mock_script}", "allow_remote": False},
+                    )
+                    self.assertEqual(st, 200)
+                    st, exp_res = req_json(
+                        "POST",
+                        "/api/ai/assist",
+                        {
+                            "action": "explain_excerpt",
+                            "kind": "lesson_text",
+                            "topic_id": "local-ai-basics",
+                            "lesson_id": "01-loopback-and-models",
+                            "selected_text": "127.0.0.1 binds strictly to loopback.",
+                            "user_question": "Explain simply",
+                        },
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(exp_res["ok"])
+                    self.assertIn("Loopback keeps traffic", exp_res["text"])
+
+                    # Remote provider requires confirmation before sending excerpt
+                    st, _ = req_json("POST", "/api/config", {"provider": "claude", "allow_remote": False})
+                    self.assertEqual(st, 200)
+                    st, rem_res = req_json(
+                        "POST",
+                        "/api/ai/assist",
+                        {
+                            "action": "explain_excerpt",
+                            "kind": "question",
+                            "topic_id": "local-ai-basics",
+                            "lesson_id": "01-loopback-and-models",
+                            "question_id": "q1-loopback-host",
+                            "selected_text": "Which bind address keeps traffic local?",
+                        },
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertFalse(rem_res["ok"])
+                    self.assertTrue(rem_res["needs_remote_confirm"])
+                    self.assertEqual(rem_res["provider"], "claude")
                 finally:
                     server.shutdown()
                     server.server_close()
